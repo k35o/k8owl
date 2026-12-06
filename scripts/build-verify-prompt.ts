@@ -6,11 +6,13 @@
 // refuted findings and drops the uncertain ones.
 //
 // Required env: STRUCTURED_OUTPUT, REPO, PR_NUMBER, CONFIG
+// Optional env: CONTINUATION_OUTPUT
 
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
 import { setOutputs } from './lib/actions.ts';
+import { mergeContinuation, parseContinuation } from './lib/continuation.ts';
 import { sanitizeUntrusted } from './lib/prompt.ts';
 import { selectBlocking } from './lib/verify.ts';
 import { requireEnv } from './lib/env.ts';
@@ -62,7 +64,10 @@ export function buildVerifyPrompt(
 }
 
 function main(): void {
-  const output = JSON.parse(requireEnv('STRUCTURED_OUTPUT'));
+  const output = mergeContinuation(
+    JSON.parse(requireEnv('STRUCTURED_OUTPUT')),
+    parseContinuation(process.env.CONTINUATION_OUTPUT),
+  );
   const blocking = selectBlocking(output.comments);
   if (blocking.length === 0) {
     setOutputs({ skip: 'true' });

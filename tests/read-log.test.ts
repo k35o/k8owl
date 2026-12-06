@@ -1,7 +1,18 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
-import { mergeUnread, readCoverage, requiredReads, unreadFromLog } from '../scripts/lib/read-log.ts';
+import {
+  countLines,
+  filterUnread,
+  loadExecutionLogs,
+  mergeUnread,
+  readCoverage,
+  requiredReads,
+  unreadFromLog,
+} from '../scripts/lib/read-log.ts';
 import type { ChangedFileEntry, ReviewContext } from '../scripts/lib/types.ts';
 
 const read = (id: string, filePath: string) => ({
@@ -11,6 +22,59 @@ const read = (id: string, filePath: string) => ({
 const result = (id: string, content: unknown, isError = false) => ({
   type: 'user',
   message: { content: [{ type: 'tool_result', tool_use_id: id, content, is_error: isError }] },
+});
+
+const tempDir = (): string => fs.mkdtempSync(path.join(os.tmpdir(), 'k8owl-read-log-'));
+
+test('loadExecutionLogs: 置き場にあるセッションのログを、ファイル名の順につなげる', () => {
+  const dir = tempDir();
+  fs.writeFileSync(path.join(dir, 'review.json'), JSON.stringify([read('t1', '/d/a.ts.diff')]));
+  fs.writeFileSync(path.join(dir, 'continuation.json'), JSON.stringify([read('t2', '/d/b.ts.diff')]));
+  fs.writeFileSync(path.join(dir, 'broken.json'), '{');
+  fs.writeFileSync(path.join(dir, 'object.json'), '{}');
+  fs.writeFileSync(path.join(dir, 'notes.txt'), '[]');
+  assert.deepEqual(loadExecutionLogs(dir), [read('t2', '/d/b.ts.diff'), read('t1', '/d/a.ts.diff')]);
+});
+
+test('loadExecutionLogs: 読めるログが 1 つもなければ null', () => {
+  const dir = tempDir();
+  fs.writeFileSync(path.join(dir, 'review.json'), '{');
+  assert.equal(loadExecutionLogs(dir), null);
+  assert.equal(loadExecutionLogs(path.join(dir, 'missing')), null);
+  assert.equal(loadExecutionLogs(undefined), null);
+});
+
+test('countLines: Read が付ける行番号の数を返し、末尾の改行のあとの空行は数えない', () => {
+  const file = path.join(tempDir(), 'a.ts.diff');
+  fs.writeFileSync(file, '@@ -1 +1 @@\n-old\n+new\n');
+  assert.equal(countLines(file), 3);
+  fs.writeFileSync(file, '@@ -1 +1 @@\n-old\n+new');
+  assert.equal(countLines(file), 3);
+  assert.equal(countLines(`${file}.missing`), 0);
+});
+
+test('filterUnread: diff にないパス・ignore に一致するパス・重複・壊れた要素を落とす', () => {
+  const unread = filterUnread(
+    [
+      { path: 'src/a.ts', reason: ' 出力が途中で切れた ' },
+      { path: 'src/a.ts', reason: '重複' },
+      { path: 'src/elsewhere.ts', reason: 'diff にない' },
+      { path: 'pnpm.lock', reason: 'lockfile' },
+      { reason: 'path がない' },
+      null,
+      { path: 'src/nopatch.bin' },
+    ],
+    new Set(['src/a.ts', 'src/nopatch.bin', 'pnpm.lock']),
+    ['*.lock'],
+  );
+  assert.deepEqual(unread, [
+    { path: 'src/a.ts', reason: '出力が途中で切れた' },
+    { path: 'src/nopatch.bin', reason: '' },
+  ]);
+});
+
+test('filterUnread: 配列でなければ空', () => {
+  assert.deepEqual(filterUnread(undefined, new Set(['src/a.ts']), []), []);
 });
 
 test('readCoverage: 成功した Read の結果に出た行番号を、ファイルごとに集める', () => {

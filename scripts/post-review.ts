@@ -7,7 +7,8 @@
 // stale APPROVEs *after* the new review exists, and thread resolution.
 //
 // Required env: REPO, PR_NUMBER, HEAD_SHA, BOT_NAME, CONFIG, STRUCTURED_OUTPUT
-// Optional env: RUN_URL, K8OWL_REF, CONTEXT_FILE, VERIFY_OUTPUT, PROMPT_REDUCTIONS
+// Optional env: RUN_URL, K8OWL_REF, CONTEXT_FILE, CONTINUATION_OUTPUT, VERIFY_OUTPUT,
+// EXECUTION_LOG_DIR, PROMPT_REDUCTIONS
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,13 +28,22 @@ import {
 } from './lib/approval.ts';
 import { sameLogin } from './lib/bot.ts';
 import { severityRank } from './lib/config.ts';
+import { mergeContinuation, parseContinuation } from './lib/continuation.ts';
 import { repairLiteralEscapes } from './lib/escapes.ts';
 import { failureDetail, gh, ghJson, ghPaginate } from './lib/gh.ts';
 import { matchesAnyGlob } from './lib/glob.ts';
 import { type MetaValue, renderFindingMarker, renderMetaMarker, RESOLUTION_ACCEPTED_MARKER } from './lib/markers.ts';
 import { MESSAGES } from './lib/messages.ts';
 import { isValidAnchor, parsePatchLines, type PatchLines } from './lib/patch.ts';
-import { mergeUnread, readCoverage, requiredReads, unreadFromLog } from './lib/read-log.ts';
+import {
+  countLines,
+  filterUnread,
+  loadExecutionLogs,
+  mergeUnread,
+  readCoverage,
+  requiredReads,
+  unreadFromLog,
+} from './lib/read-log.ts';
 import { replyToThread, resolveThreadsByRootIds, unresolveThread } from './lib/threads.ts';
 import { applyVerifyVerdicts, REFUTED_REASON, type VerifyVerdict } from './lib/verify.ts';
 import { requireEnv } from './lib/env.ts';
@@ -184,21 +194,6 @@ export function countUnthreadedFindings(
   inlinePosted: boolean,
 ): number {
   return countBlockingFindings(inlinePosted ? [] : inline, demoted);
-}
-
-export function filterUnread(
-  raw: unknown,
-  diffPaths: ReadonlySet<string>,
-  ignore: string[],
-): UnreadEntry[] {
-  if (!Array.isArray(raw)) return [];
-  const unread = new Map<string, UnreadEntry>();
-  for (const entry of raw) {
-    const filePath = typeof entry?.path === 'string' ? entry.path : '';
-    if (!diffPaths.has(filePath) || matchesAnyGlob(filePath, ignore) || unread.has(filePath)) continue;
-    unread.set(filePath, { path: filePath, reason: String(entry.reason ?? '').trim() });
-  }
-  return [...unread.values()];
 }
 
 export interface ResolutionCheck {
@@ -442,35 +437,16 @@ function dismissStaleApprovals(
   }
 }
 
-function loadExecutionLog(file: string | undefined): unknown[] | null {
-  if (!file || !fs.existsSync(file)) {
-    warning('No execution log of the review session; every diff it had to read counts as unread.');
-    return null;
-  }
-  try {
-    const messages: unknown = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (Array.isArray(messages)) return messages;
-  } catch (error) {
-    warning(`Could not parse the execution log: ${(error as Error).message}`);
-    return null;
-  }
-  warning('The execution log is not a message array; every diff it had to read counts as unread.');
-  return null;
-}
-
-function countLines(file: string): number {
-  if (!fs.existsSync(file)) return 0;
-  const lines = fs.readFileSync(file, 'utf8').split('\n');
-  return lines.at(-1) === '' ? lines.length - 1 : lines.length;
-}
-
 function main(): void {
   const repo = requireEnv('REPO');
   const prNumber = requireEnv('PR_NUMBER');
   const headSha = requireEnv('HEAD_SHA');
   const botName = requireEnv('BOT_NAME');
   const config = JSON.parse(requireEnv('CONFIG')) as ReviewConfig;
-  const output = repairLiteralEscapes(JSON.parse(requireEnv('STRUCTURED_OUTPUT')));
+  const output = mergeContinuation(
+    repairLiteralEscapes(JSON.parse(requireEnv('STRUCTURED_OUTPUT'))),
+    parseContinuation(process.env.CONTINUATION_OUTPUT),
+  );
 
   if (typeof output.summary !== 'string' || !output.summary.trim()) {
     throw new Error('Structured output has no summary — refusing to post an empty review.');
@@ -511,7 +487,7 @@ function main(): void {
     context,
   );
   const resolutionChecks = filterResolutionChecks(output.resolution_checks, context?.threads ?? []);
-  const messages = context ? loadExecutionLog(process.env.EXECUTION_FILE) : null;
+  const messages = context ? loadExecutionLogs(process.env.EXECUTION_LOG_DIR) : null;
   const unread = mergeUnread(
     filterUnread(output.unread, new Set(fileLines.keys()), config.ignore),
     unreadFromLog({

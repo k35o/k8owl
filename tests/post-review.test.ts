@@ -10,7 +10,6 @@ import {
   countUnthreadedFindings,
   filterResolutionChecks,
   filterResolvableRootIds,
-  filterUnread,
   isNoopSuggestion,
   partitionComments,
   renderCommentBody,
@@ -126,30 +125,6 @@ test('countBlockingFindings: 検証セッションに反証された 🔴/🟡 �
     countBlockingFindings([], [{ comment: comment({ severity: 'critical' }), reason: REFUTED_REASON }]),
     0,
   );
-});
-
-test('filterUnread: diff にないパス・ignore に一致するパス・重複・壊れた要素を落とす', () => {
-  const unread = filterUnread(
-    [
-      { path: 'src/a.ts', reason: ' 出力が途中で切れた ' },
-      { path: 'src/a.ts', reason: '重複' },
-      { path: 'src/elsewhere.ts', reason: 'diff にない' },
-      { path: 'pnpm.lock', reason: 'lockfile' },
-      { reason: 'path がない' },
-      null,
-      { path: 'src/nopatch.bin' },
-    ],
-    new Set(['src/a.ts', 'src/nopatch.bin', 'pnpm.lock']),
-    ['*.lock'],
-  );
-  assert.deepEqual(unread, [
-    { path: 'src/a.ts', reason: '出力が途中で切れた' },
-    { path: 'src/nopatch.bin', reason: '' },
-  ]);
-});
-
-test('filterUnread: 配列でなければ空', () => {
-  assert.deepEqual(filterUnread(undefined, new Set(['src/a.ts']), []), []);
 });
 
 test('buildReviewBody: 承認を見送った理由のうち、スレッド・行数・読み残しを本文に書く', () => {

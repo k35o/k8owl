@@ -315,16 +315,64 @@ jobs:
           prompt: ${{ steps.review-prompt.outputs.prompt }}
           claude_args: ${{ steps.claude-args.outputs.claude_args }}
 
-      # claude-verify writes its log to the same path, so the review session's
-      # log is copied aside for post-review.ts to see which diffs it read.
-      - id: review-log
-        if: steps.claude-review.outputs.execution_file != ''
+      # Every claude step writes its log to the same path, so each review
+      # session's log is copied aside for the scripts that check which diffs
+      # were read.
+      - if: steps.claude-review.outputs.execution_file != ''
         env:
           EXECUTION_FILE: ${{ steps.claude-review.outputs.execution_file }}
+          EXECUTION_LOG_DIR: ${{ runner.temp }}/k8owl-logs
         run: |
           set -euo pipefail
-          cp "${EXECUTION_FILE}" "${RUNNER_TEMP}/k8owl-review-log.json"
-          echo "file=${RUNNER_TEMP}/k8owl-review-log.json" >> "${GITHUB_OUTPUT}"
+          mkdir -p "${EXECUTION_LOG_DIR}"
+          cp "${EXECUTION_FILE}" "${EXECUTION_LOG_DIR}/review.json"
+
+      # continue-on-error: a broken continuation must degrade to posting the
+      # first pass, never discard a review that is ready to post.
+      - id: continue-prompt
+        if: steps.gate.outputs.mode == 'review' && steps.review-prompt.outputs.skip == 'false'
+        continue-on-error: true
+        env:
+          ACTION_PATH: ${{ runner.temp }}/k8owl-src
+          CONFIG: ${{ steps.gate.outputs.config }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
+          PR_TITLE: ${{ steps.gate.outputs.pr_title }}
+          PR_BODY: ${{ steps.gate.outputs.pr_body }}
+          PR_AUTHOR: ${{ steps.gate.outputs.pr_author }}
+          HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
+          CONTEXT_FILE: ${{ steps.context.outputs.context_file }}
+          ON_DEMAND: ${{ steps.gate.outputs.on_demand }}
+          REPO_CONTEXT_FILE: ${{ steps.gate.outputs.repo_context_file }}
+          LEARNINGS_FILE: ${{ steps.gate.outputs.learnings_file }}
+          CONVENTIONS_FILE: ${{ steps.gate.outputs.conventions_file }}
+          FIRST_PASS_OUTPUT: ${{ steps.claude-review.outputs.structured_output }}
+          EXECUTION_LOG_DIR: ${{ runner.temp }}/k8owl-logs
+        run: |
+          set -euo pipefail
+          node "${RUNNER_TEMP}/k8owl-src/scripts/build-review-prompt.ts"
+
+      - id: claude-continue
+        if: steps.gate.outputs.mode == 'review' && steps.continue-prompt.outputs.skip == 'false'
+        continue-on-error: true
+        uses: anthropics/claude-code-action@v1.0.290
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ steps.app-token.outputs.token }}
+          bot_id: ${{ steps.bot.outputs.id }}
+          bot_name: ${{ steps.bot.outputs.name }}
+          allowed_bots: ${{ inputs.allow_bots }}
+          prompt: ${{ steps.continue-prompt.outputs.prompt }}
+          claude_args: ${{ steps.claude-args.outputs.claude_args }}
+
+      - if: steps.claude-continue.outputs.execution_file != ''
+        env:
+          EXECUTION_FILE: ${{ steps.claude-continue.outputs.execution_file }}
+          EXECUTION_LOG_DIR: ${{ runner.temp }}/k8owl-logs
+        run: |
+          set -euo pipefail
+          mkdir -p "${EXECUTION_LOG_DIR}"
+          cp "${EXECUTION_FILE}" "${EXECUTION_LOG_DIR}/continuation.json"
 
       # Under the k8owl:deep label, a fresh session sees only the 🔴/🟡 findings
       # (not the reviewing session's reasoning) and tries to refute each one;
@@ -336,6 +384,7 @@ jobs:
         continue-on-error: true
         env:
           STRUCTURED_OUTPUT: ${{ steps.claude-review.outputs.structured_output }}
+          CONTINUATION_OUTPUT: ${{ steps.claude-continue.outputs.structured_output }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
           CONFIG: ${{ steps.gate.outputs.config }}
@@ -365,9 +414,10 @@ jobs:
           BOT_NAME: ${{ steps.bot.outputs.name }}
           CONFIG: ${{ steps.gate.outputs.config }}
           STRUCTURED_OUTPUT: ${{ steps.claude-review.outputs.structured_output }}
+          CONTINUATION_OUTPUT: ${{ steps.claude-continue.outputs.structured_output }}
           CONTEXT_FILE: ${{ steps.context.outputs.context_file }}
           VERIFY_OUTPUT: ${{ steps.claude-verify.outputs.structured_output }}
-          EXECUTION_FILE: ${{ steps.review-log.outputs.file }}
+          EXECUTION_LOG_DIR: ${{ runner.temp }}/k8owl-logs
           PROMPT_REDUCTIONS: ${{ steps.review-prompt.outputs.reductions }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           K8OWL_REF: ${{ job.workflow_sha }}
