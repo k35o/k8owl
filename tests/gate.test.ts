@@ -104,13 +104,51 @@ test('リポジトリ自体が fork でも、同一リポジトリ内の PR は�
   assert.equal(decide(inRepo, OPTIONS, DEPS).mode, 'review');
 });
 
-test('bot sender は allow_bots に載っているときだけ通る（自 bot は常に拒否）', () => {
+test('bot sender は allow_bots に載っているときだけ通る', () => {
   const renovate = prEvent('opened', {}, { sender: { type: 'Bot', login: 'renovate[bot]' } });
   assert.equal(decide(renovate, OPTIONS, DEPS).mode, 'skip');
   assert.equal(decide(renovate, { ...OPTIONS, allowBots: ['renovate'] }, DEPS).mode, 'review');
+});
 
-  const self = prEvent('opened', {}, { sender: { type: 'Bot', login: BOT } });
-  assert.equal(decide(self, { ...OPTIONS, allowBots: ['k35o-bot'] }, DEPS).mode, 'skip');
+test('自 bot が送った PR のイベントは、自 bot を allow_bots に載せたときだけ review になる（同じ App で動く Renovate のため）', () => {
+  const selfOpened = prEvent('opened', {}, { sender: { type: 'Bot', login: BOT } });
+  const selfPushed = prEvent('synchronize', {}, { sender: { type: 'Bot', login: BOT } });
+  assert.equal(decide(selfOpened, OPTIONS, DEPS).mode, 'skip');
+  assert.equal(decide(selfOpened, { ...OPTIONS, allowBots: ['k35o-bot'] }, DEPS).mode, 'review');
+  assert.equal(decide(selfPushed, { ...OPTIONS, allowBots: ['k35o-bot'] }, DEPS).mode, 'review');
+});
+
+test('自 bot が送ったコメントやスレッド返信は、自 bot を allow_bots に載せても飛ばす', () => {
+  const options = { ...OPTIONS, allowBots: ['k35o-bot'] };
+  const command: GateEvent = {
+    name: 'issue_comment',
+    payload: {
+      action: 'created',
+      sender: { type: 'Bot', login: BOT },
+      comment: { body: '/k8owl', author_association: 'OWNER' },
+      issue: { number: 9, pull_request: {} },
+    },
+  };
+  const deps: GateDeps = { fetchPullRequest: () => pr({ number: 9 }) };
+  assert.equal(decide(command, options, deps).mode, 'skip');
+
+  const reply: GateEvent = {
+    name: 'pull_request_review_comment',
+    payload: {
+      action: 'created',
+      sender: { type: 'Bot', login: BOT },
+      comment: { id: 22, in_reply_to_id: 11, path: 'src/a.ts', author_association: 'NONE' },
+      pull_request: pr(),
+    },
+  };
+  assert.equal(decide(reply, options, DEPS).mode, 'skip');
+
+  const requested = prEvent(
+    'review_requested',
+    {},
+    { sender: { type: 'Bot', login: BOT }, requested_reviewer: { login: BOT } },
+  );
+  assert.equal(decide(requested, options, DEPS).mode, 'skip');
 });
 
 test('review_requested は自 bot 宛のときだけ review', () => {
