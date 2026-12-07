@@ -35,6 +35,7 @@ import type { ReviewConfig } from './lib/types.ts';
 
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const COMMAND_PATTERN = /^\/k8owl(?:\s+review)?\s*$/;
+const REVIEWED_PR_ACTIONS = ['opened', 'synchronize', 'reopened', 'ready_for_review'];
 const DEEP_LABEL = 'k8owl:deep';
 const PR_BODY_LIMIT = 16000;
 const CONVENTIONS_LIMIT = 8000;
@@ -101,7 +102,12 @@ export function decide(event: GateEvent, options: GateOptions, deps: GateDeps): 
 
   const sender = payload.sender ?? {};
   if (sender.type === 'Bot') {
-    if (sameLogin(sender.login, botName)) return skip('event triggered by k8owl itself');
+    // k8owl never opens or pushes to a PR, so a PR event sent as k8owl comes
+    // from another automation sharing its App, such as a self-hosted Renovate.
+    const sharedAppPrEvent = name === 'pull_request' && REVIEWED_PR_ACTIONS.includes(payload.action);
+    if (sameLogin(sender.login, botName) && !sharedAppPrEvent) {
+      return skip('event triggered by k8owl itself');
+    }
     if (!allowBots.includes(normalizeLogin(sender.login ?? ''))) {
       return skip(`sender is a bot not in allow_bots (${sender.login})`);
     }
@@ -123,7 +129,7 @@ export function decide(event: GateEvent, options: GateOptions, deps: GateDeps): 
       if (!sameLogin(payload.requested_reviewer?.login, botName)) {
         return skip('review requested for someone else');
       }
-    } else if (!['opened', 'synchronize', 'reopened', 'ready_for_review'].includes(action)) {
+    } else if (!REVIEWED_PR_ACTIONS.includes(action)) {
       return skip(`unsupported pull_request action: ${action}`);
     }
     if (isCrossRepo(pr, repository)) return skip('cross-repository PR (secrets unavailable)');
