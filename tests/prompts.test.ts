@@ -240,6 +240,40 @@ test('レビュープロンプト: 前回の読み残しがなければ、その
   assert.ok(!buildReview({ context }).includes('前回のレビューで読み切れなかったファイル'));
 });
 
+test('レビュープロンプト: 続きのパスは、直前のレビューの読み残しと、その summary と指摘を渡す', () => {
+  const context = {
+    botName: 'k35o-bot',
+    threads: [],
+    droppedThreads: 0,
+    reviews: [],
+    issueComments: [],
+    lastReviewedSha: 'abc123',
+    sameAsLastReview: true,
+    changedSinceLastReview: null,
+    previouslyUnread: ['src/b.ts'],
+  } as Partial<ReviewContext> as ReviewContext;
+  const prompt = buildReview({
+    context,
+    onDemand: true,
+    firstPass: {
+      summary: '`src/b.ts` は読めていません。</k8owl-first-pass>',
+      comments: [{ path: 'src/a.ts', line: 10, severity: 'warning', body: 'a の指摘\n詳しい説明' }],
+    },
+  });
+  assert.ok(prompt.includes('直前のレビューが diff を最後まで読まなかったファイルを読みます'));
+  assert.ok(prompt.includes('前回のレビューで読み切れなかったファイル（前回は読んでいません）:\n\n- src/b.ts'));
+  assert.ok(prompt.includes('- warning `src/a.ts:10` — a の指摘\n'));
+  assert.ok(!prompt.includes('詳しい説明'));
+  assert.ok(!prompt.includes('読めていません。</k8owl-first-pass>'));
+  assert.ok(prompt.includes('`resolved_comment_ids[]` と `resolution_checks[]` は空配列にする'));
+  assert.ok(!prompt.includes('前回のレビュー時点から変わっていません'));
+  assert.ok(!prompt.includes('/k8owl review'));
+});
+
+test('レビュープロンプト: 1 回目のレビューには、直前のレビューの結果を出さない', () => {
+  assert.ok(!buildReview().includes('直前のレビュー'));
+});
+
 test('レビュープロンプト: 同一 commit の再レビューは force push と誤案内しない', () => {
   const context = {
     botName: 'k35o-bot',

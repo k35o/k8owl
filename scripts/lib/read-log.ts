@@ -1,5 +1,7 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
+import { warning } from './actions.ts';
 import { matchesAnyGlob } from './glob.ts';
 import { MESSAGES } from './messages.ts';
 import type { Language, ReviewContext, UnreadEntry } from './types.ts';
@@ -26,6 +28,54 @@ function resultText(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content.map((block) => (typeof block?.text === 'string' ? block.text : '')).join('\n');
+}
+
+/**
+ * The messages of every review session log in `dir` (claude-execution-output.json
+ * copies), concatenated. null when there is none, so that every diff the review
+ * had to read counts as unread.
+ */
+export function loadExecutionLogs(dir: string | undefined): unknown[] | null {
+  const names = dir && fs.existsSync(dir) ? fs.readdirSync(dir).filter((name) => name.endsWith('.json')).sort() : [];
+  const messages: unknown[] = [];
+  let loaded = 0;
+  for (const name of names) {
+    try {
+      const log: unknown = JSON.parse(fs.readFileSync(path.join(dir!, name), 'utf8'));
+      if (Array.isArray(log)) {
+        messages.push(...log);
+        loaded += 1;
+      } else {
+        warning(`Execution log ${name} is not a message array; ignoring it.`);
+      }
+    } catch (error) {
+      warning(`Could not parse execution log ${name}: ${(error as Error).message}`);
+    }
+  }
+  if (loaded === 0) {
+    warning('No execution log of the review sessions; every diff they had to read counts as unread.');
+    return null;
+  }
+  return messages;
+}
+
+/** Lines of a diff file as `Read` numbers them, without the empty one after the final newline. */
+export function countLines(file: string): number {
+  if (!fs.existsSync(file)) return 0;
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  return lines.at(-1) === '' ? lines.length - 1 : lines.length;
+}
+
+/** Claude's `unread[]`, kept to changed files outside `ignore`, one entry per path. */
+export function filterUnread(raw: unknown, diffPaths: ReadonlySet<string>, ignore: string[]): UnreadEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const unread = new Map<string, UnreadEntry>();
+  for (const entry of raw) {
+    const filePath = typeof entry?.path === 'string' ? entry.path : '';
+    if (!diffPaths.has(filePath) || matchesAnyGlob(filePath, ignore) || unread.has(filePath)) continue;
+    unread.set(filePath, { path: filePath, reason: String(entry.reason ?? '').trim() });
+  }
+  return [...unread.values()];
 }
 
 /**
