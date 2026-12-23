@@ -447,6 +447,7 @@ function main(): void {
   for (const file of files) {
     changedFiles.push({
       filename: file.filename,
+      previousFilename: file.previous_filename,
       status: file.status,
       additions: file.additions,
       deletions: file.deletions,

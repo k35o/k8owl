@@ -352,11 +352,11 @@ function diffFilesSection(context: ReviewContext | null, listing: FileListing): 
       : null,
     shown.length < kept.length ? `先頭 ${shown.length} 件以降の ${kept.length - shown.length} 件` : null,
   ].filter((part) => part !== null);
-  const lines = shown.map(
-    (file) =>
-      `- \`${file.filename}\` (${file.status}, +${file.additions}/-${file.deletions})` +
-      (file.hasPatch ? '' : '（diff ファイルなし — `Read` で現在の内容を確認）'),
-  );
+  const lines = shown.map((file) => {
+    const from = file.previousFilename ? ` from \`${file.previousFilename}\`` : '';
+    const noDiff = '（diff ファイルなし — `Read` で現在の内容を確認）';
+    return `- \`${file.filename}\` (${file.status}${from}, +${file.additions}/-${file.deletions})${file.hasPatch ? '' : noDiff}`;
+  });
   const listHeading =
     omitted.length === 0
       ? '変更ファイル一覧:'

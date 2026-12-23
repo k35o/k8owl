@@ -34,6 +34,21 @@ const buildReview = (overrides: Partial<BuildReviewPromptParams> = {}): string =
     ...overrides,
   });
 
+const diffContext = (overrides: Partial<ReviewContext> = {}): ReviewContext => ({
+  botName: 'k35o-bot[bot]',
+  threads: [],
+  droppedThreads: 0,
+  reviews: [],
+  issueComments: [],
+  lastReviewedSha: null,
+  sameAsLastReview: false,
+  changedSinceLastReview: null,
+  diffDir: '/tmp/k8owl/diff',
+  changedFilesPath: '/tmp/k8owl/changed-files.txt',
+  changedFiles: [{ filename: 'src/a.ts', status: 'modified', additions: 3, deletions: 1, hasPatch: true }],
+  ...overrides,
+});
+
 test('レビュープロンプト: walkthrough は instructions の指定に関係なく常に入る', () => {
   for (const instructions of ['default', 'default,react']) {
     const prompt = buildReview({ config: baseConfig({ instructions }) });
@@ -130,6 +145,17 @@ test('レビュープロンプト: インクリメンタル範囲と既存会話
   assert.ok(prompt.includes('これは意図的です'));
   assert.ok(prompt.includes('解決済みスレッド'));
   assert.ok(prompt.includes('resolved_comment_ids'));
+});
+
+test('レビュープロンプト: rename されたファイルは、変更前のパスも一覧に出す', () => {
+  const prompt = buildReview({
+    context: diffContext({
+      changedFiles: [
+        { filename: 'src/new.ts', previousFilename: 'src/old.ts', status: 'renamed', additions: 4, deletions: 2, hasPatch: true },
+      ],
+    }),
+  });
+  assert.ok(prompt.includes('- `src/new.ts` (renamed from `src/old.ts`, +4/-2)\n'));
 });
 
 test('レビュープロンプト: 承認の判断は求めず、読み切れなかったファイルを unread で返させる', () => {

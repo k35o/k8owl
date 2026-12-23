@@ -72,6 +72,7 @@ export interface ReviewSummaryEntry {
 
 export interface ChangedFileEntry {
   filename: string;
+  previousFilename?: string;
   status: string;
   additions: number;
   deletions: number;
