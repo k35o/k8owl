@@ -305,9 +305,9 @@ function reviewScope(context: ReviewContext | null, onDemand: boolean): string[]
         fileList +
         (changed.truncated ? '\n- …(一覧は省略あり)' : '') +
         (changed.deltaDir
-          ? `\n\n前回からの差分そのもの（interdiff）は \`${changed.deltaDir}/<path>.diff\` にあり、\`Read\` で読めます。`
+          ? `\n\n前回からの差分そのもの（interdiff）は \`${changed.deltaDir}/<path>.diff\` にあります。\`Read\` で最後の行まで読んでください。`
           : '') +
-        '\n\nまずこの範囲を精読し、PR 全体の diff は影響範囲・整合性の確認に使ってください。' +
+        '\n\nまずこの範囲を精読し、PR 全体のファイル別 diff は影響範囲・整合性の確認に使ってください。' +
         '前回から変わっていない部分への新規指摘は、上の範囲との相互作用で新たに問題になった場合に限ります。',
     );
   } else if (context?.lastReviewedSha) {
@@ -326,12 +326,11 @@ function scopeSection(context: ReviewContext | null, onDemand: boolean, continui
           '以下の「前回のレビュー」は、この直前のレビューのことです。',
       ]
     : reviewScope(context, onDemand);
-  const unread = context?.previouslyUnread ?? [];
-  if (unread.length > 0) {
+  if (context?.previouslyUnread?.length) {
     parts.push(
       '前回のレビューで読み切れなかったファイル（前回は読んでいません）:\n\n' +
-        unread.map((filePath) => `- ${filePath}`).join('\n') +
-        '\n\n前回から変わっていなくても、今回は差分を全部読んでください。' +
+        context.previouslyUnread.map((filePath) => `- ${filePath}`).join('\n') +
+        `\n\n前回から変わっていなくても、今回は \`${context.diffDir}/<path>.diff\` を \`Read\` で最後の行まで読んでください。` +
         '前回から変わっていない部分への新規指摘の制限は、これらのファイルには当てはまりません。' +
         '今回も読み切れなければ `unread[]` に挙げてください。',
     );
@@ -367,8 +366,7 @@ function diffFilesSection(context: ReviewContext | null, listing: FileListing): 
     (omitted.length === 0
       ? ''
       : `全 ${all.length} 件の一覧は \`${context.changedFilesPath}\` にあり（1 行に status・行数・path）、\`Read\` / \`Grep\` で読めます。\n\n`) +
-    `各ファイルの diff は \`${context.diffDir}/<path>.diff\` に置いてあり、\`Read\` で読めます。\n` +
-    '`gh pr diff` の出力が大きくて途中で切れる場合は、こちらをファイル単位で読んでください。\n'
+    `各ファイルの diff は \`${context.diffDir}/<path>.diff\` にあります。今回レビューするファイルの分を、\`Read\` で最後の行まで読んでください。\n`
   );
 }
 
@@ -448,7 +446,7 @@ export function buildReviewPrompt({
   sections.push(
     `REPO: ${repo}\nPR NUMBER: ${prNumber}\nHEAD SHA: ${headSha || '(unknown)'}\n\n` +
       'PR の head commit は現在のワーキングディレクトリにチェックアウト済みです。\n' +
-      'diff を確認するときは `gh pr diff` を、ファイルの現在の内容は `Read` を使ってください。\n',
+      'diff もファイルの現在の内容も `Read` で読んでください。diff の場所は「変更ファイルとファイル別 diff」に示します。\n',
   );
 
   sections.push(prDescriptionSection(prTitle, prBody));

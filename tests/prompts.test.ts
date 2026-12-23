@@ -49,6 +49,20 @@ const diffContext = (overrides: Partial<ReviewContext> = {}): ReviewContext => (
   ...overrides,
 });
 
+const changedSincePrev456: Partial<ReviewContext> = {
+  lastReviewedSha: 'prev456',
+  changedSinceLastReview: {
+    baseSha: 'prev456',
+    files: [{ filename: 'src/a.ts', status: 'modified', hasPatch: true }],
+    truncated: false,
+    deltaDir: '/tmp/k8owl/delta',
+  },
+};
+
+const everyInstruction = Object.keys(
+  JSON.parse(fs.readFileSync(path.join(ROOT, 'instructions/index.json'), 'utf8')),
+).join(',');
+
 test('レビュープロンプト: walkthrough は instructions の指定に関係なく常に入る', () => {
   for (const instructions of ['default', 'default,react']) {
     const prompt = buildReview({ config: baseConfig({ instructions }) });
@@ -145,6 +159,44 @@ test('レビュープロンプト: インクリメンタル範囲と既存会話
   assert.ok(prompt.includes('これは意図的です'));
   assert.ok(prompt.includes('解決済みスレッド'));
   assert.ok(prompt.includes('resolved_comment_ids'));
+});
+
+test('レビュープロンプト: どの段でも、diff はファイル別の .diff を Read で最後の行まで読ませ、gh pr diff には触れない', () => {
+  const stages: Record<string, Partial<BuildReviewPromptParams>> = {
+    '1 回目': { context: diffContext() },
+    再レビュー: { context: diffContext(changedSincePrev456) },
+    続きのパス: { context: diffContext({ previouslyUnread: ['src/a.ts'] }), firstPass: { summary: '', comments: [] } },
+  };
+  for (const [stage, overrides] of Object.entries(stages)) {
+    const prompt = buildReview({
+      config: baseConfig({ instructions: everyInstruction }),
+      prAuthor: 'renovate[bot]',
+      ...overrides,
+    });
+    assert.ok(prompt.includes('`<path>.diff` を `Read` で最後の行まで読む'), `${stage}: 読み方がない`);
+    assert.ok(
+      prompt.includes('`/tmp/k8owl/diff/<path>.diff` にあります。今回レビューするファイルの分を、`Read` で最後の行まで読んでください。'),
+      `${stage}: 場所がない`,
+    );
+    assert.ok(!prompt.includes('gh pr diff'), `${stage}: gh pr diff に触れている`);
+  }
+});
+
+test('レビュープロンプト: 前回からの変更ファイルは、interdiff を Read で最後の行まで読ませる', () => {
+  const prompt = buildReview({ context: diffContext(changedSincePrev456) });
+  assert.ok(prompt.includes('（interdiff）は `/tmp/k8owl/delta/<path>.diff` にあります。`Read` で最後の行まで読んでください。'));
+});
+
+test('レビュープロンプト: 読み残したファイルは、続きのパスでも次のレビューでも、interdiff ではなく PR の diff を読ませる', () => {
+  const context = diffContext({ ...changedSincePrev456, previouslyUnread: ['src/b.ts'] });
+  const instruction =
+    '- src/b.ts\n\n前回から変わっていなくても、今回は `/tmp/k8owl/diff/<path>.diff` を `Read` で最後の行まで読んでください。';
+  assert.ok(buildReview({ context }).includes(instruction));
+  assert.ok(buildReview({ context, firstPass: { summary: '', comments: [] } }).includes(instruction));
+});
+
+test('レビュープロンプト: ファイルが多くてもターン数が足りるように、Read をまとめて呼ばせる', () => {
+  assert.ok(buildReview().includes('1 回の応答で複数の `Read` をまとめて呼ぶ'));
 });
 
 test('レビュープロンプト: rename されたファイルは、変更前のパスも一覧に出す', () => {
