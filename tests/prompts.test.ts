@@ -158,6 +158,19 @@ test('レビュープロンプト: rename されたファイルは、変更前�
   assert.ok(prompt.includes('- `src/new.ts` (renamed from `src/old.ts`, +4/-2)\n'));
 });
 
+test('レビュープロンプト: diff ファイルのないファイルは現在の内容を読ませ、削除されたファイルは読ませない', () => {
+  const prompt = buildReview({
+    context: diffContext({
+      changedFiles: [
+        { filename: 'assets/logo.png', status: 'modified', additions: 0, deletions: 0, hasPatch: false },
+        { filename: 'assets/old.png', status: 'removed', additions: 0, deletions: 0, hasPatch: false },
+      ],
+    }),
+  });
+  assert.ok(prompt.includes('- `assets/logo.png` (modified, +0/-0)（diff ファイルなし — `Read` で現在の内容を確認）\n'));
+  assert.ok(prompt.includes('- `assets/old.png` (removed, +0/-0)（diff ファイルなし）\n'));
+});
+
 test('レビュープロンプト: 承認の判断は求めず、読み切れなかったファイルを unread で返させる', () => {
   const prompt = buildReview();
   assert.ok(prompt.includes('`unread[]`'));

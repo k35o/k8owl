@@ -354,7 +354,7 @@ function diffFilesSection(context: ReviewContext | null, listing: FileListing): 
   ].filter((part) => part !== null);
   const lines = shown.map((file) => {
     const from = file.previousFilename ? ` from \`${file.previousFilename}\`` : '';
-    const noDiff = '（diff ファイルなし — `Read` で現在の内容を確認）';
+    const noDiff = isRemoved(file) ? '（diff ファイルなし）' : '（diff ファイルなし — `Read` で現在の内容を確認）';
     return `- \`${file.filename}\` (${file.status}${from}, +${file.additions}/-${file.deletions})${file.hasPatch ? '' : noDiff}`;
   });
   const listHeading =
