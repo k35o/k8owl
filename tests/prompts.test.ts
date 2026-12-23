@@ -34,6 +34,35 @@ const buildReview = (overrides: Partial<BuildReviewPromptParams> = {}): string =
     ...overrides,
   });
 
+const diffContext = (overrides: Partial<ReviewContext> = {}): ReviewContext => ({
+  botName: 'k35o-bot[bot]',
+  threads: [],
+  droppedThreads: 0,
+  reviews: [],
+  issueComments: [],
+  lastReviewedSha: null,
+  sameAsLastReview: false,
+  changedSinceLastReview: null,
+  diffDir: '/tmp/k8owl/diff',
+  changedFilesPath: '/tmp/k8owl/changed-files.txt',
+  changedFiles: [{ filename: 'src/a.ts', status: 'modified', additions: 3, deletions: 1, hasPatch: true }],
+  ...overrides,
+});
+
+const changedSincePrev456: Partial<ReviewContext> = {
+  lastReviewedSha: 'prev456',
+  changedSinceLastReview: {
+    baseSha: 'prev456',
+    files: [{ filename: 'src/a.ts', status: 'modified', hasPatch: true }],
+    truncated: false,
+    deltaDir: '/tmp/k8owl/delta',
+  },
+};
+
+const everyInstruction = Object.keys(
+  JSON.parse(fs.readFileSync(path.join(ROOT, 'instructions/index.json'), 'utf8')),
+).join(',');
+
 test('レビュープロンプト: walkthrough は instructions の指定に関係なく常に入る', () => {
   for (const instructions of ['default', 'default,react']) {
     const prompt = buildReview({ config: baseConfig({ instructions }) });
@@ -130,6 +159,68 @@ test('レビュープロンプト: インクリメンタル範囲と既存会話
   assert.ok(prompt.includes('これは意図的です'));
   assert.ok(prompt.includes('解決済みスレッド'));
   assert.ok(prompt.includes('resolved_comment_ids'));
+});
+
+test('レビュープロンプト: どの段でも、diff はファイル別の .diff を Read で最後の行まで読ませ、gh pr diff には触れない', () => {
+  const stages: Record<string, Partial<BuildReviewPromptParams>> = {
+    '1 回目': { context: diffContext() },
+    再レビュー: { context: diffContext(changedSincePrev456) },
+    続きのパス: { context: diffContext({ previouslyUnread: ['src/a.ts'] }), firstPass: { summary: '', comments: [] } },
+  };
+  for (const [stage, overrides] of Object.entries(stages)) {
+    const prompt = buildReview({
+      config: baseConfig({ instructions: everyInstruction }),
+      prAuthor: 'renovate[bot]',
+      ...overrides,
+    });
+    assert.ok(prompt.includes('`<path>.diff` を `Read` で最後の行まで読む'), `${stage}: 読み方がない`);
+    assert.ok(
+      prompt.includes('`/tmp/k8owl/diff/<path>.diff` にあります。今回レビューするファイルの分を、`Read` で最後の行まで読んでください。'),
+      `${stage}: 場所がない`,
+    );
+    assert.ok(!prompt.includes('gh pr diff'), `${stage}: gh pr diff に触れている`);
+  }
+});
+
+test('レビュープロンプト: 前回からの変更ファイルは、interdiff を Read で最後の行まで読ませる', () => {
+  const prompt = buildReview({ context: diffContext(changedSincePrev456) });
+  assert.ok(prompt.includes('（interdiff）は `/tmp/k8owl/delta/<path>.diff` にあります。`Read` で最後の行まで読んでください。'));
+});
+
+test('レビュープロンプト: 読み残したファイルは、続きのパスでも次のレビューでも、interdiff ではなく PR の diff を読ませる', () => {
+  const context = diffContext({ ...changedSincePrev456, previouslyUnread: ['src/b.ts'] });
+  const instruction =
+    '- src/b.ts\n\n前回から変わっていなくても、今回は `/tmp/k8owl/diff/<path>.diff` を `Read` で最後の行まで読んでください。';
+  assert.ok(buildReview({ context }).includes(instruction));
+  assert.ok(buildReview({ context, firstPass: { summary: '', comments: [] } }).includes(instruction));
+});
+
+test('レビュープロンプト: ファイルが多くてもターン数が足りるように、Read をまとめて呼ばせる', () => {
+  assert.ok(buildReview().includes('1 回の応答で複数の `Read` をまとめて呼ぶ'));
+});
+
+test('レビュープロンプト: rename されたファイルは、変更前のパスも一覧に出す', () => {
+  const prompt = buildReview({
+    context: diffContext({
+      changedFiles: [
+        { filename: 'src/new.ts', previousFilename: 'src/old.ts', status: 'renamed', additions: 4, deletions: 2, hasPatch: true },
+      ],
+    }),
+  });
+  assert.ok(prompt.includes('- `src/new.ts` (renamed from `src/old.ts`, +4/-2)\n'));
+});
+
+test('レビュープロンプト: diff ファイルのないファイルは現在の内容を読ませ、削除されたファイルは読ませない', () => {
+  const prompt = buildReview({
+    context: diffContext({
+      changedFiles: [
+        { filename: 'assets/logo.png', status: 'modified', additions: 0, deletions: 0, hasPatch: false },
+        { filename: 'assets/old.png', status: 'removed', additions: 0, deletions: 0, hasPatch: false },
+      ],
+    }),
+  });
+  assert.ok(prompt.includes('- `assets/logo.png` (modified, +0/-0)（diff ファイルなし — `Read` で現在の内容を確認）\n'));
+  assert.ok(prompt.includes('- `assets/old.png` (removed, +0/-0)（diff ファイルなし）\n'));
 });
 
 test('レビュープロンプト: 承認の判断は求めず、読み切れなかったファイルを unread で返させる', () => {

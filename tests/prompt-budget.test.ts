@@ -33,7 +33,7 @@ const allInputs = (prompt: string): string =>
         '--max-turns 60',
         '--setting-sources user',
         '--allowedTools "Read,Grep,Glob,Bash(gh pr diff:*),Bash(gh pr view:*)"',
-        '--disallowedTools "Read(./.git/**),Grep(./.git/**)"',
+        '--disallowedTools "Read(./.git/**),Grep(./.git/**),Bash(gh pr diff:*)"',
         `--json-schema '${JSON.stringify(JSON.parse(fs.readFileSync(`${ROOT}scripts/schemas/review.json`, 'utf8')))}'`,
       ].join('\n'),
     },

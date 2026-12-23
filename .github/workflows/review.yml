@@ -185,7 +185,9 @@ jobs:
       # (hooks) from the checked-out PR. Read/Grep are denied on .git/ because
       # claude-code-action configures git auth with the App token in .git/config.
       # The allowlist has no write or gh-api tools; posting is done by k8owl's
-      # scripts.
+      # scripts. The review sessions are also denied `gh pr diff`, which the
+      # shared allowlist permits: a diff read that way counts as unread, because
+      # scripts/lib/read-log.ts only looks at `Read`.
       - id: claude-args
         if: steps.gate.outputs.mode != 'skip'
         env:
@@ -194,8 +196,8 @@ jobs:
         run: |
           set -euo pipefail
           case "${MODE}" in
-            review) max_turns=60 schema=review.json ;;
-            convo) max_turns=30 schema=reply.json ;;
+            review) max_turns=60 schema=review.json extra_deny=',Bash(gh pr diff:*)' ;;
+            convo) max_turns=30 schema=reply.json extra_deny='' ;;
             *) echo "::error::unexpected mode ${MODE}"; exit 1 ;;
           esac
           delim="K8OWL_ARGS_$(openssl rand -hex 16)"
@@ -205,7 +207,7 @@ jobs:
             echo "--max-turns ${max_turns}"
             echo "--setting-sources user"
             echo "--allowedTools \"Read,Grep,Glob,Bash(gh pr diff:*),Bash(gh pr view:*)\""
-            echo "--disallowedTools \"Read(./.git/**),Grep(./.git/**)\""
+            echo "--disallowedTools \"Read(./.git/**),Grep(./.git/**)${extra_deny}\""
             echo "--json-schema '$(jq -c . "${RUNNER_TEMP}/k8owl-src/scripts/schemas/${schema}")'"
             echo "${delim}"
           } >> "$GITHUB_OUTPUT"

@@ -4,7 +4,7 @@
 
 レビューは caller 側で用意した GitHub App から投稿され、ユーザーがインラインコメントへ返信すると同じ App が会話で応答する。
 
-Claude はレビューを直接投稿しない。**Claude は指摘の構造化 JSON を返すだけ**で、投稿・絵文字付与・APPROVE 判定・古い APPROVE の dismiss・スレッド resolve は k8owl のスクリプトが決定的に行う。このため Claude に許可されるツールは読み取り系（`Read` / `Grep` / `Glob` / `gh pr diff` / `gh pr view`）のみ。
+Claude はレビューを直接投稿しない。**Claude は指摘の構造化 JSON を返すだけ**で、投稿・絵文字付与・APPROVE 判定・古い APPROVE の dismiss・スレッド resolve は k8owl のスクリプトが決定的に行う。このため Claude に許可されるツールは読み取り系（`Read` / `Grep` / `Glob` / `gh pr diff` / `gh pr view`）のみ。レビューのセッションでは `gh pr diff` も deny する（読み残しを `Read` の記録から数えるので、diff の読み方を `Read` だけにする）。
 
 ## 使い方
 
