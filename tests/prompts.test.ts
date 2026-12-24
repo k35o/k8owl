@@ -353,12 +353,17 @@ test('レビュープロンプト: 続きのパスは、直前のレビューの
   });
   assert.ok(prompt.includes('直前のレビューが diff を最後まで読まなかったファイルを読みます'));
   assert.ok(prompt.includes('前回のレビューで読み切れなかったファイル（前回は読んでいません）:\n\n- src/b.ts'));
-  assert.ok(prompt.includes('- warning `src/a.ts:10` — a の指摘\n'));
+  assert.ok(prompt.includes('\n\n### 指摘（1 件）\n\n- warning `src/a.ts:10` — a の指摘\n'));
   assert.ok(!prompt.includes('詳しい説明'));
   assert.ok(!prompt.includes('読めていません。</k8owl-first-pass>'));
   assert.ok(prompt.includes('`resolved_comment_ids[]` と `resolution_checks[]` は空配列にする'));
   assert.ok(!prompt.includes('前回のレビュー時点から変わっていません'));
   assert.ok(!prompt.includes('/k8owl review'));
+});
+
+test('レビュープロンプト: 続きのパスは、直前のレビューの指摘が 0 件なら、summary に行を足さず件数で伝える', () => {
+  const prompt = buildReview({ firstPass: { summary: '問題は見つかりませんでした。', comments: [] } });
+  assert.ok(prompt.includes('### summary\n\n問題は見つかりませんでした。\n\n### 指摘（0 件）\n'));
 });
 
 test('レビュープロンプト: 1 回目のレビューには、直前のレビューの結果を出さない', () => {
