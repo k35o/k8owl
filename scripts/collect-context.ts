@@ -363,26 +363,24 @@ function writePatchFile(baseDir: string, filename: string, patch: string): boole
   }
 }
 
-function fetchChangedSince(
-  repo: string,
-  base: string | null,
-  head: string,
-  deltaDir: string,
-): CompareInfo | null {
-  if (!base || base === head) return null;
-  const compare = ghJson(['api', `repos/${repo}/compare/${base}...${head}`], {
-    allowFailure: true,
-  });
-  if (!compare?.files) return null;
+/**
+ * The files changed since the last review, with each one's patch written under
+ * `deltaDir`.
+ *
+ * @param compare `repos/{repo}/compare/{baseSha}...{head}` response, null when the call failed
+ * @returns null when not every changed file is known: the call failed, or there
+ *   are more than `COMPARE_FILE_LIMIT`
+ */
+export function summarizeChangedSince(compare: any, baseSha: string, deltaDir: string): CompareInfo | null {
+  if (!compare?.files || compare.files.length > COMPARE_FILE_LIMIT) return null;
   fs.mkdirSync(deltaDir, { recursive: true });
   return {
-    baseSha: base,
-    files: compare.files.slice(0, COMPARE_FILE_LIMIT).map((file: any) => ({
+    baseSha,
+    files: compare.files.map((file: any) => ({
       filename: file.filename,
       status: file.status,
       hasPatch: file.patch ? writePatchFile(deltaDir, file.filename, file.patch) : false,
     })),
-    truncated: compare.files.length > COMPARE_FILE_LIMIT,
     deltaDir,
   };
 }
@@ -428,9 +426,13 @@ function main(): void {
   );
   let changedSinceLastReview: CompareInfo | null = null;
   if (lastReviewedSha && !sameAsLastReview) {
-    changedSinceLastReview = fetchChangedSince(repo, lastReviewedSha, headSha, path.join(outDir, 'delta'));
+    changedSinceLastReview = summarizeChangedSince(
+      ghJson(['api', `repos/${repo}/compare/${lastReviewedSha}...${headSha}`], { allowFailure: true }),
+      lastReviewedSha,
+      path.join(outDir, 'delta'),
+    );
     if (!changedSinceLastReview) {
-      warning('Could not compare against the last reviewed SHA (force push?); running a full review.');
+      warning('Could not list every file changed since the last reviewed SHA (force push, or too many files); running a full review.');
     }
   }
 

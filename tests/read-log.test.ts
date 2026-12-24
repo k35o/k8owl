@@ -148,7 +148,6 @@ test('requiredReads: 前回からの差分を読む再レビューでは、変�
           { filename: 'src/a.ts', status: 'modified', hasPatch: true },
           { filename: 'README.md', status: 'modified', hasPatch: true },
         ],
-        truncated: false,
         deltaDir: '/tmp/k8owl/delta',
       },
       previouslyUnread: ['src/b.ts'],
@@ -161,14 +160,8 @@ test('requiredReads: 前回からの差分を読む再レビューでは、変�
   ]);
 });
 
-test('requiredReads: 前回からの変更ファイルの一覧が切れているときは、すべて読む', () => {
-  const required = requiredReads(
-    context({
-      lastReviewedSha: 'aaaaaaa',
-      changedSinceLastReview: { baseSha: 'aaaaaaa', files: [], truncated: true, deltaDir: '/tmp/k8owl/delta' },
-    }),
-    [],
-  );
+test('requiredReads: 前回から変わったファイルがわからないときは、前回の読み残しがあってもすべて読む', () => {
+  const required = requiredReads(context({ lastReviewedSha: 'aaaaaaa', previouslyUnread: ['src/b.ts'] }), []);
   assert.deepEqual(
     required.map((entry) => entry.path),
     ['src/a.ts', 'src/b.ts', 'pnpm-lock.yaml'],

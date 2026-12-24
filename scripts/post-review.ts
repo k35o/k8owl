@@ -324,8 +324,8 @@ export function buildReviewBody({
  * changed: its file is in the delta since the last review, or GitHub marked
  * the thread outdated. Without this, a hallucinated 「解消済み」 silently hides
  * a real finding behind a resolved thread. When the delta is unknown (first
- * review, force push) resolution stays allowed — the gate only blocks what is
- * positively impossible.
+ * review, force push, too many changed files) resolution stays allowed — the
+ * gate only blocks what is positively impossible.
  */
 export function filterResolvableRootIds(
   rootIds: number[],

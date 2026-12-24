@@ -82,7 +82,6 @@ export interface ChangedFileEntry {
 export interface CompareInfo {
   baseSha: string;
   files: { filename: string; status: string; hasPatch?: boolean }[];
-  truncated: boolean;
   /** Directory holding per-file interdiff patches since the last review. */
   deltaDir?: string | null;
 }
@@ -125,6 +124,7 @@ export interface ReviewContext {
   issueComments: ThreadComment[];
   lastReviewedSha: string | null;
   sameAsLastReview: boolean;
+  /** null without a last review to compare with, and when not every file changed since then is known. */
   changedSinceLastReview: CompareInfo | null;
   /** Files the last review could not read through that are still in the diff. */
   previouslyUnread?: string[];

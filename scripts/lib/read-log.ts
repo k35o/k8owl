@@ -120,14 +120,14 @@ export function requiredReads(context: ReviewContext, ignore: string[]): Require
   const changed = context.changedSinceLastReview;
   const previouslyUnread = new Set(context.previouslyUnread ?? []);
   const deltaFiles = new Map(
-    changed && !changed.truncated && changed.deltaDir
+    changed?.deltaDir
       ? changed.files
           .filter((file) => file.hasPatch)
           .map((file) => [file.filename, path.resolve(changed.deltaDir!, `${file.filename}.diff`)])
       : [],
   );
   const changedSince = new Set(changed?.files.map((file) => file.filename) ?? []);
-  const incremental = context.lastReviewedSha !== null && (context.sameAsLastReview || (changed !== null && !changed.truncated));
+  const incremental = context.lastReviewedSha !== null && (context.sameAsLastReview || changed !== null);
 
   return context.changedFiles
     .filter((file) => file.hasPatch && !matchesAnyGlob(file.filename, ignore))

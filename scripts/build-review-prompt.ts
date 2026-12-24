@@ -303,7 +303,6 @@ function reviewScope(context: ReviewContext | null, onDemand: boolean): string[]
       `あなたはこの PR を commit \`${context.lastReviewedSha}\` 時点でレビュー済みです。` +
         'それ以降に変更されたのは以下のファイルです:\n\n' +
         fileList +
-        (changed.truncated ? '\n- …(一覧は省略あり)' : '') +
         (changed.deltaDir
           ? `\n\n前回からの差分そのもの（interdiff）は \`${changed.deltaDir}/<path>.diff\` にあります。\`Read\` で最後の行まで読んでください。`
           : '') +
@@ -312,7 +311,8 @@ function reviewScope(context: ReviewContext | null, onDemand: boolean): string[]
     );
   } else if (context?.lastReviewedSha) {
     parts.push(
-      '前回レビュー済みですが、その時点との差分を特定できませんでした（force push の可能性）。PR 全体をフルレビューしてください。',
+      '前回レビュー済みですが、それ以降に変わったファイルを特定できませんでした（force push されたか、変わったファイルが多すぎます）。' +
+        'PR 全体をフルレビューしてください。',
     );
   }
   return parts;

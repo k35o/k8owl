@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import { sameLogin } from '../scripts/lib/bot.ts';
@@ -7,6 +10,7 @@ import {
   extractLastReviewMeta,
   findDigestUpdates,
   reviewBaseline,
+  summarizeChangedSince,
   summarizeCompare,
   summarizeThreads,
 } from '../scripts/collect-context.ts';
@@ -395,4 +399,33 @@ test('summarizeCompare: 1,000 文字を超えるコミットメッセージは�
 
 test('summarizeCompare: compare API を読めなかったときは compare を null にする', () => {
   assert.deepEqual(summarizeCompare(RANGE, null), { ...RANGE, compare: null });
+});
+
+test('summarizeChangedSince: 前回から変わったファイルを、interdiff を書き出して一覧にする', () => {
+  const deltaDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'k8owl-delta-')), 'delta');
+  const files = [
+    { filename: 'src/a.ts', status: 'modified', patch: '@@ -1 +1 @@\n-old\n+new' },
+    { filename: 'logo.png', status: 'added' },
+  ];
+
+  assert.deepEqual(summarizeChangedSince({ files }, SHA_A, deltaDir), {
+    baseSha: SHA_A,
+    files: [
+      { filename: 'src/a.ts', status: 'modified', hasPatch: true },
+      { filename: 'logo.png', status: 'added', hasPatch: false },
+    ],
+    deltaDir,
+  });
+  assert.equal(fs.readFileSync(path.join(deltaDir, 'src/a.ts.diff'), 'utf8'), '@@ -1 +1 @@\n-old\n+new\n');
+});
+
+test('summarizeChangedSince: 変わったファイルをすべては挙げられないときは null にする', () => {
+  const deltaDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'k8owl-delta-')), 'delta');
+  const compare = (count: number) => ({
+    files: Array.from({ length: count }, (_, i) => ({ filename: `src/${i}.ts`, status: 'modified' })),
+  });
+
+  assert.equal(summarizeChangedSince(compare(200), SHA_A, deltaDir)?.files.length, 200);
+  assert.equal(summarizeChangedSince(compare(201), SHA_A, deltaDir), null);
+  assert.equal(summarizeChangedSince(null, SHA_A, deltaDir), null, 'compare API を読めなかったとき');
 });

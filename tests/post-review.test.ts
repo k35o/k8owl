@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
-import { extractLastReviewMeta } from '../scripts/collect-context.ts';
+import { extractLastReviewMeta, summarizeChangedSince } from '../scripts/collect-context.ts';
 import { parseFindingMarker, stripFindingMarkers } from '../scripts/lib/markers.ts';
 import { parsePatchLines } from '../scripts/lib/patch.ts';
 import {
@@ -199,7 +202,6 @@ test('filterResolvableRootIds: 変更ファイル or outdated のスレッドだ
     changedSinceLastReview: {
       baseSha: 'prev',
       files: [{ filename: 'src/a.ts', status: 'modified' }],
-      truncated: false,
     },
     threads: [
       { rootId: 1, path: 'src/a.ts', isOutdated: false },
@@ -223,6 +225,16 @@ test('filterResolvableRootIds: 差分不明なら許可、同一 commit なら�
   const sameCommit = { ...base, sameAsLastReview: true } as Parameters<typeof filterResolvableRootIds>[1];
   assert.deepEqual(filterResolvableRootIds([1], sameCommit).allowed, []);
   assert.deepEqual(filterResolvableRootIds([1, 2], null).allowed, [1, 2]);
+});
+
+test('filterResolvableRootIds: 前回からの変更が多すぎて一覧が途中で切れるときは、一覧にないファイルのスレッドも resolve を許可する', () => {
+  const files = Array.from({ length: 201 }, (_, i) => ({ filename: `docs/${i}.md`, status: 'modified' }));
+  const context = {
+    sameAsLastReview: false,
+    changedSinceLastReview: summarizeChangedSince({ files }, 'prev', fs.mkdtempSync(path.join(os.tmpdir(), 'k8owl-delta-'))),
+    threads: [{ rootId: 1, path: 'src/a.ts', isOutdated: false }],
+  } as Parameters<typeof filterResolvableRootIds>[1];
+  assert.deepEqual(filterResolvableRootIds([1], context), { allowed: [1], skipped: [] });
 });
 
 test('renderCommentBody: 絵文字付与と suggestion フェンス', () => {
