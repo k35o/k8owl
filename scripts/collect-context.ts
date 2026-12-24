@@ -52,6 +52,8 @@ const THREAD_LIMIT = 60;
 const REPLIES_PER_THREAD = 10;
 const REVIEW_LIMIT = 15;
 const ISSUE_COMMENT_LIMIT = 30;
+// The compare API returns no more files than this and does not say that it left any out.
+const COMPARE_FILE_CAP = 300;
 const COMPARE_FILE_LIMIT = 200;
 const LINKED_ISSUE_LIMIT = 5;
 const LINKED_ISSUE_BODY_LIMIT = 1500;
@@ -209,6 +211,20 @@ export function reviewBaseline(
   };
 }
 
+/** What k8owl reads of a REST file entry (`pulls/{n}/files`, `compare`). */
+interface DiffFile {
+  filename: string;
+  status: string;
+  previous_filename?: string;
+  patch?: string;
+  sha?: string;
+}
+
+/** What k8owl reads of a `repos/{repo}/compare/{a}...{b}` response. */
+interface Comparison {
+  files: DiffFile[];
+}
+
 /**
  * Hash of the PR's own changes, stable across rebases and merges from the
  * base branch: hunk headers are reduced to `@@` because only their line
@@ -217,9 +233,7 @@ export function reviewBaseline(
  *
  * @param files REST `pulls/{n}/files` entries
  */
-export function diffFingerprint(
-  files: { filename: string; status: string; previous_filename?: string; patch?: string; sha?: string }[],
-): string {
+export function diffFingerprint(files: DiffFile[]): string {
   const hash = createHash('sha256');
   for (const file of [...files].sort((a, b) => a.filename.localeCompare(b.filename))) {
     hash.update(`${file.status}\t${file.previous_filename ?? ''}\t${file.filename}\n`);
@@ -367,6 +381,9 @@ function writePatchFile(baseDir: string, filename: string, patch: string): boole
   }
 }
 
+// The API reports the deleted blob for a removed file.
+const blobOf = (file: DiffFile) => (file.status === 'removed' ? null : file.sha);
+
 /**
  * The files changed since the last review, with each one's patch written under
  * `deltaDir`.
@@ -387,6 +404,30 @@ export function summarizeChangedSince(compare: any, baseSha: string, deltaDir: s
     })),
     deltaDir,
   };
+}
+
+/**
+ * Files known to differ from the last reviewed commit, whether the PR or its
+ * base changed them. The comparison alone does not tell: after a force push it
+ * lists the whole PR, and it stops at 300 files.
+ *
+ * @returns null when the head could not be compared with that commit
+ */
+export function filesTouchedSince({
+  reviewed,
+  since,
+  files,
+}: {
+  reviewed: Comparison | null;
+  since: Comparison | null;
+  files: DiffFile[];
+}): string[] | null {
+  if (!since) return null;
+  const last = new Map(reviewed?.files.map((file) => [file.filename, blobOf(file)]));
+  const isKnown = (file: DiffFile) => last.has(file.filename);
+  const listed = since.files.length < COMPARE_FILE_CAP ? since.files : [...since.files, ...files.filter(isKnown)];
+  const touched = listed.filter((file) => !isKnown(file) || last.get(file.filename) !== blobOf(file));
+  return [...new Set(touched.map((file) => file.filename))];
 }
 
 function main(): void {
@@ -423,6 +464,10 @@ function main(): void {
     }),
   );
 
+  const compare = (range: string): Comparison | null => {
+    const reply = ghJson(['api', `repos/${repo}/compare/${range}`], { allowFailure: true });
+    return reply?.files ? reply : null;
+  };
   const baseSha: string = ghJson(['api', `repos/${repo}/pulls/${number}`]).base.sha;
   const { lastReviewedSha, sameAsLastReview, previouslyUnread } = reviewBaseline(
     lastMeta,
@@ -430,12 +475,12 @@ function main(): void {
     new Set(files.map((file) => file.filename)),
   );
   let changedSinceLastReview: CompareInfo | null = null;
-  if (lastReviewedSha && !sameAsLastReview) {
-    changedSinceLastReview = summarizeChangedSince(
-      ghJson(['api', `repos/${repo}/compare/${lastReviewedSha}...${headSha}`], { allowFailure: true }),
-      lastReviewedSha,
-      path.join(outDir, 'delta'),
-    );
+  let touchedSinceLastReview: string[] | null = sameAsLastReview ? [] : null;
+  if (lastMeta && lastReviewedSha && !sameAsLastReview) {
+    const since = compare(`${lastReviewedSha}...${headSha}`);
+    const reviewed = lastMeta.base ? compare(`${lastMeta.base}...${lastReviewedSha}`) : null;
+    changedSinceLastReview = summarizeChangedSince(since, lastReviewedSha, path.join(outDir, 'delta'));
+    touchedSinceLastReview = filesTouchedSince({ reviewed, since, files });
     if (!changedSinceLastReview) {
       warning('Could not list every file changed since the last reviewed SHA (force push, or too many files); running a full review.');
     }
@@ -478,6 +523,7 @@ function main(): void {
     lastReviewedSha,
     sameAsLastReview,
     changedSinceLastReview,
+    touchedSinceLastReview,
     previouslyUnread,
     diffDir,
     changedFilesPath,

@@ -126,6 +126,8 @@ export interface ReviewContext {
   sameAsLastReview: boolean;
   /** null without a last review to compare with, and when not every file changed since then is known. */
   changedSinceLastReview: CompareInfo | null;
+  /** Files known to have changed since the last review, through the PR or its base; null when it could not be compared. */
+  touchedSinceLastReview: string[] | null;
   /** Files the last review could not read through that are still in the diff. */
   previouslyUnread?: string[];
   diffDir: string;

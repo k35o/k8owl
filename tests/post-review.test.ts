@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import test from 'node:test';
 
-import { extractLastReviewMeta, summarizeChangedSince } from '../scripts/collect-context.ts';
+import { extractLastReviewMeta, filesTouchedSince } from '../scripts/collect-context.ts';
 import { parseFindingMarker, stripFindingMarkers } from '../scripts/lib/markers.ts';
 import { parsePatchLines } from '../scripts/lib/patch.ts';
 import {
@@ -196,45 +193,41 @@ test('isNoopSuggestion: 現在の行と同一（末尾空白は無視）なら n
   assert.ok(!isNoopSuggestion('const a = 1;', ['const a = 1;', 'const b = 2;']));
 });
 
-test('filterResolvableRootIds: 変更ファイル or outdated のスレッドだけ resolve を許可', () => {
-  const context = {
-    sameAsLastReview: false,
-    changedSinceLastReview: {
-      baseSha: 'prev',
-      files: [{ filename: 'src/a.ts', status: 'modified' }],
-    },
+const threadsTouched = (touchedSinceLastReview: string[] | null) =>
+  ({
+    touchedSinceLastReview,
     threads: [
       { rootId: 1, path: 'src/a.ts', isOutdated: false },
       { rootId: 2, path: 'src/b.ts', isOutdated: false },
       { rootId: 3, path: 'src/b.ts', isOutdated: true },
     ],
-  } as Parameters<typeof filterResolvableRootIds>[1];
-  const { allowed, skipped } = filterResolvableRootIds([1, 2, 3, 4], context);
+  }) as Parameters<typeof filterResolvableRootIds>[1];
+
+test('filterResolvableRootIds: 前回から中身が変わったファイル or outdated のスレッドだけ resolve を許可', () => {
+  const { allowed, skipped } = filterResolvableRootIds([1, 2, 3, 4], threadsTouched(['src/a.ts']));
   assert.deepEqual(allowed, [1, 3]);
-  assert.deepEqual(
-    skipped.map((entry) => entry.rootId),
-    [2, 4],
-  );
+  assert.deepEqual(skipped, [
+    { rootId: 2, reason: 'file unchanged since last review (src/b.ts)' },
+    { rootId: 4, reason: 'thread not in collected context' },
+  ]);
 });
 
-test('filterResolvableRootIds: 差分不明なら許可、同一 commit ならスキップ、context なしなら素通し', () => {
-  const thread = { rootId: 1, path: 'src/a.ts', isOutdated: false };
-  const base = { threads: [thread], changedSinceLastReview: null };
-  const forcePush = { ...base, sameAsLastReview: false } as Parameters<typeof filterResolvableRootIds>[1];
-  assert.deepEqual(filterResolvableRootIds([1], forcePush).allowed, [1]);
-  const sameCommit = { ...base, sameAsLastReview: true } as Parameters<typeof filterResolvableRootIds>[1];
-  assert.deepEqual(filterResolvableRootIds([1], sameCommit).allowed, []);
-  assert.deepEqual(filterResolvableRootIds([1, 2], null).allowed, [1, 2]);
+test('filterResolvableRootIds: 変わったファイルが不明なら許可、1 つもなければ outdated だけ許可、context なしなら素通し', () => {
+  assert.deepEqual(filterResolvableRootIds([1, 2, 3], threadsTouched(null)).allowed, [1, 2, 3]);
+  assert.deepEqual(filterResolvableRootIds([1, 2, 3], threadsTouched([])).allowed, [3]);
+  assert.deepEqual(filterResolvableRootIds([1, 2, 5], null).allowed, [1, 2, 5]);
 });
 
-test('filterResolvableRootIds: 前回からの変更が多すぎて一覧が途中で切れるときは、一覧にないファイルのスレッドも resolve を許可する', () => {
-  const files = Array.from({ length: 201 }, (_, i) => ({ filename: `docs/${i}.md`, status: 'modified' }));
-  const context = {
-    sameAsLastReview: false,
-    changedSinceLastReview: summarizeChangedSince({ files }, 'prev', fs.mkdtempSync(path.join(os.tmpdir(), 'k8owl-delta-'))),
-    threads: [{ rootId: 1, path: 'src/a.ts', isOutdated: false }],
-  } as Parameters<typeof filterResolvableRootIds>[1];
-  assert.deepEqual(filterResolvableRootIds([1], context), { allowed: [1], skipped: [] });
+test('filterResolvableRootIds: 前回からの変更が何件あっても、変わっていないファイルのスレッドは resolve させない', () => {
+  const files = [
+    { filename: 'src/a.ts', status: 'modified', sha: 'a' },
+    { filename: 'src/b.ts', status: 'modified', sha: 'b' },
+  ];
+  for (const count of [200, 201, 299, 300]) {
+    const docs = Array.from({ length: count }, (_, i) => ({ filename: `docs/${i}.md`, status: 'modified', sha: 'doc' }));
+    const touched = filesTouchedSince({ reviewed: { files }, since: { files: docs }, files });
+    assert.deepEqual(filterResolvableRootIds([1, 2, 3], threadsTouched(touched)).allowed, [3], `${count} 件`);
+  }
 });
 
 test('renderCommentBody: 絵文字付与と suggestion フェンス', () => {

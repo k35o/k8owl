@@ -87,6 +87,7 @@ const context = (overrides: Partial<ReviewContext> = {}): ReviewContext => ({
   lastReviewedSha: null,
   sameAsLastReview: false,
   changedSinceLastReview: null,
+  touchedSinceLastReview: null,
   diffDir: '/home/runner/work/_temp/k8owl/diff',
   changedFilesPath: '/home/runner/work/_temp/k8owl/changed-files.txt',
   changedFiles: [],

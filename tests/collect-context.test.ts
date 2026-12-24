@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,6 +9,7 @@ import { sameLogin } from '../scripts/lib/bot.ts';
 import {
   diffFingerprint,
   extractLastReviewMeta,
+  filesTouchedSince,
   findDigestUpdates,
   reviewBaseline,
   summarizeChangedSince,
@@ -431,4 +433,159 @@ test('summarizeChangedSince: 変わったファイルをすべては挙げられ
   assert.equal(summarizeChangedSince(compare(200), SHA_A, deltaDir)?.files.length, 200);
   assert.equal(summarizeChangedSince(compare(201), SHA_A, deltaDir), null);
   assert.equal(summarizeChangedSince(null, SHA_A, deltaDir), null, 'compare API を読めなかったとき');
+});
+
+type DiffFile = Parameters<typeof diffFingerprint>[0][number];
+
+const diffFile = (filename: string, change: string, overrides: Partial<DiffFile> = {}): DiffFile => ({
+  filename,
+  status: 'modified',
+  sha: `blob of ${change}`,
+  patch: `@@ -1 +1 @@\n-base\n+${change}`,
+  ...overrides,
+});
+
+/** compare API の応答。`merged` は、比べた commit に base の取り込みがあるか。 */
+const comparison = (files: DiffFile[], { status = 'ahead', merged = false } = {}) => ({
+  status,
+  commits: [{ parents: merged ? [{}, {}] : [{}] }],
+  files,
+});
+
+test('filesTouchedSince: PR の差分が変わらなくても、base の取り込みで中身が変わったファイルを挙げる', () => {
+  const since = comparison([diffFile('docs/guide.md', 'base'), diffFile('src/a.ts', 'base')], { merged: true });
+  const files = [diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b')];
+  assert.deepEqual(filesTouchedSince({ reviewed: comparison(files), since, files }), ['docs/guide.md', 'src/a.ts']);
+});
+
+test('filesTouchedSince: force push で積み直した PR は比較に全部のファイルが出るので、中身が前回と同じものを除く', () => {
+  const files = [diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b2'), diffFile('src/new.ts', 'new')];
+  const reviewed = comparison([diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b')]);
+  const since = comparison(files, { status: 'diverged' });
+  assert.deepEqual(filesTouchedSince({ reviewed, since, files }), ['src/b.ts', 'src/new.ts']);
+});
+
+test('filesTouchedSince: 消したファイルも、中身が変わったものとして挙げる', () => {
+  const reviewed = comparison([diffFile('src/a.ts', 'a')]);
+  const since = comparison([diffFile('src/a.ts', 'a', { status: 'removed' })]);
+  assert.deepEqual(filesTouchedSince({ reviewed, since, files: [] }), ['src/a.ts'], 'API は、消したファイルにも元の blob を返す');
+});
+
+test('filesTouchedSince: 比較が 300 件で切れたら、一覧にない PR のファイルは blob で見分け、前回の差分にもなければ挙げない', () => {
+  const docs = Array.from({ length: 300 }, (_, i) => diffFile(`docs/${i}.md`, 'base'));
+  const touched = filesTouchedSince({
+    reviewed: comparison([diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b')]),
+    since: comparison(docs, { merged: true }),
+    files: [diffFile('src/a.ts', 'a2'), diffFile('src/b.ts', 'b'), diffFile('src/unknown.ts', 'c')],
+  });
+  assert.deepEqual(touched?.slice(300), ['src/a.ts']);
+});
+
+test('filesTouchedSince: compare API を読めなかったときは null にする', () => {
+  assert.equal(filesTouchedSince({ reviewed: null, since: null, files: [diffFile('src/a.ts', 'a')] }), null);
+});
+
+/** 前回のレビューが `before` を見た PR で collect-context.ts を動かす。`gh` は用意した応答だけを返す。 */
+const collect = ({
+  before,
+  files,
+  headSha,
+  meta = {},
+  compare = {},
+  env = {},
+}: {
+  before: DiffFile[];
+  files: DiffFile[];
+  headSha: string;
+  meta?: Record<string, unknown>;
+  compare?: Record<string, object>;
+  env?: Record<string, string>;
+}) => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'k8owl-collect-'));
+  const marker = JSON.stringify({ sha: SHA_A, base: SHA_C, diff: diffFingerprint(before), unread: [], ...meta });
+  const connection = (nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false } });
+  const pullRequest = {
+    reviews: connection([{ author: { login: 'k35o-bot' }, state: 'COMMENTED', body: `<!-- k8owl:meta ${marker} -->` }]),
+    reviewThreads: connection([]),
+    comments: connection([]),
+    closingIssuesReferences: connection([]),
+    commits: connection([]),
+  };
+  const replies = {
+    graphql: { data: { repository: { pullRequest } } },
+    'repos/k35o/example/pulls/7': { base: { sha: SHA_D } },
+    'repos/k35o/example/pulls/7/files?per_page=100&page=1': files,
+    ...Object.fromEntries(Object.entries(compare).map(([range, reply]) => [`repos/k35o/example/compare/${range}`, reply])),
+  };
+  fs.writeFileSync(path.join(outDir, 'replies.json'), JSON.stringify(replies));
+  fs.writeFileSync(
+    path.join(outDir, 'gh'),
+    `#!${process.execPath}
+const reply = require(process.env.GH_REPLIES)[process.argv[3]];
+if (!reply) throw new Error('unexpected gh call: ' + process.argv.slice(2).join(' '));
+process.stdout.write(JSON.stringify(reply));
+`,
+    { mode: 0o755 },
+  );
+  const run = spawnSync(process.execPath, [new URL('../scripts/collect-context.ts', import.meta.url).pathname], {
+    encoding: 'utf8',
+    env: {
+      PATH: `${outDir}${path.delimiter}${process.env.PATH ?? ''}`,
+      GH_REPLIES: path.join(outDir, 'replies.json'),
+      REPO: 'k35o/example',
+      PR_NUMBER: '7',
+      BOT_NAME,
+      HEAD_SHA: headSha,
+      OUT_DIR: outDir,
+      GITHUB_OUTPUT: path.join(outDir, 'output'),
+      ...env,
+    },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return { outDir, context: JSON.parse(fs.readFileSync(path.join(outDir, 'context.json'), 'utf8')) };
+};
+
+test('collect-context: 前回のレビューが見た差分を、記録した base との比較で取り直し、中身が同じファイルを除く', () => {
+  const before = [diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b')];
+  const files = [diffFile('src/a.ts', 'a2'), diffFile('src/b.ts', 'b')];
+  const { context } = collect({
+    before,
+    files,
+    headSha: SHA_B,
+    compare: {
+      [`${SHA_C}...${SHA_A}`]: comparison(before, { status: 'diverged' }),
+      [`${SHA_A}...${SHA_B}`]: comparison(files, { status: 'diverged' }),
+    },
+  });
+  assert.equal(context.baseSha, SHA_D, '次の再レビューのために、今の base を残す');
+  assert.deepEqual(context.touchedSinceLastReview, ['src/a.ts']);
+});
+
+test('collect-context: base を記録していないマーカーからでも、比較に出ないファイルのスレッドは閉じさせない', () => {
+  const { context } = collect({
+    before: [diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b')],
+    files: [diffFile('src/a.ts', 'a2'), diffFile('src/b.ts', 'b')],
+    headSha: SHA_B,
+    meta: { base: undefined },
+    compare: { [`${SHA_A}...${SHA_B}`]: comparison([diffFile('src/a.ts', 'since')]) },
+  });
+  assert.deepEqual(context.touchedSinceLastReview, ['src/a.ts']);
+});
+
+test('collect-context: compare API の応答に files がなければ、比べられなかったものとする', () => {
+  const { context } = collect({
+    before: [diffFile('src/a.ts', 'a')],
+    files: [diffFile('src/a.ts', 'a2')],
+    headSha: SHA_B,
+    compare: { [`${SHA_C}...${SHA_A}`]: { status: 'ahead' }, [`${SHA_A}...${SHA_B}`]: { status: 'ahead' } },
+  });
+  assert.equal(context.changedSinceLastReview, null);
+  assert.equal(context.touchedSinceLastReview, null);
+});
+
+test('collect-context: commit も差分も前回と同じなら、どのファイルも変わっていないと記録する', () => {
+  const files = [diffFile('src/a.ts', 'a')];
+  const { context } = collect({ before: files, files, headSha: SHA_A, env: { ON_DEMAND: 'true' } });
+  assert.equal(context.sameAsLastReview, true);
+  assert.deepEqual(context.touchedSinceLastReview, []);
 });

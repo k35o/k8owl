@@ -327,35 +327,28 @@ export function buildReviewBody({
 
 /**
  * A thread may only be resolved when the code it anchors could actually have
- * changed: its file is in the delta since the last review, or GitHub marked
- * the thread outdated. Without this, a hallucinated 「解消済み」 silently hides
- * a real finding behind a resolved thread. When the delta is unknown (first
- * review, force push, too many changed files) resolution stays allowed — the
- * gate only blocks what is positively impossible.
+ * changed: its file changed since the last review, or GitHub marked the
+ * thread outdated. Without this, a hallucinated 「解消済み」 silently hides a
+ * real finding behind a resolved thread. When nothing is known about what
+ * changed (no last review to compare with, a failed comparison) resolution
+ * stays allowed.
  */
 export function filterResolvableRootIds(
   rootIds: number[],
-  context: Pick<ReviewContext, 'threads' | 'sameAsLastReview' | 'changedSinceLastReview'> | null,
+  context: Pick<ReviewContext, 'threads' | 'touchedSinceLastReview'> | null,
 ): { allowed: number[]; skipped: { rootId: number; reason: string }[] } {
   if (!context) return { allowed: rootIds, skipped: [] };
-  const changedFiles = context.changedSinceLastReview
-    ? new Set(context.changedSinceLastReview.files.map((file) => file.filename))
-    : null;
+  const touched = context.touchedSinceLastReview && new Set(context.touchedSinceLastReview);
   const allowed: number[] = [];
   const skipped: { rootId: number; reason: string }[] = [];
   for (const rootId of rootIds) {
     const thread = context.threads.find((entry) => entry.rootId === rootId);
     if (!thread) {
       skipped.push({ rootId, reason: 'thread not in collected context' });
-    } else if (thread.isOutdated) {
+    } else if (thread.isOutdated || !touched || touched.has(thread.path)) {
       allowed.push(rootId);
-    } else if (changedFiles) {
-      if (changedFiles.has(thread.path)) allowed.push(rootId);
-      else skipped.push({ rootId, reason: `file unchanged since last review (${thread.path})` });
-    } else if (context.sameAsLastReview) {
-      skipped.push({ rootId, reason: 'commit unchanged since last review' });
     } else {
-      allowed.push(rootId);
+      skipped.push({ rootId, reason: `file unchanged since last review (${thread.path})` });
     }
   }
   return { allowed, skipped };
