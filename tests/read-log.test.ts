@@ -125,8 +125,8 @@ const context = (overrides: Partial<ReviewContext> = {}): ReviewContext =>
 
 test('requiredReads: 初回のレビューでは、diff のあるファイルをすべて読む（ignore は除く）', () => {
   assert.deepEqual(requiredReads(context(), ['pnpm-lock.yaml']), [
-    { path: 'src/a.ts', diffFile: '/tmp/k8owl/diff/src/a.ts.diff' },
-    { path: 'src/b.ts', diffFile: '/tmp/k8owl/diff/src/b.ts.diff' },
+    { path: 'src/a.ts', diffs: ['/tmp/k8owl/diff/src/a.ts.diff'] },
+    { path: 'src/b.ts', diffs: ['/tmp/k8owl/diff/src/b.ts.diff'] },
   ]);
 });
 
@@ -135,37 +135,65 @@ test('requiredReads: commit が同じ再レビューでは、前回の読み残�
     context({ lastReviewedSha: 'aaaaaaa', sameAsLastReview: true, previouslyUnread: ['src/b.ts'] }),
     [],
   );
-  assert.deepEqual(required, [{ path: 'src/b.ts', diffFile: '/tmp/k8owl/diff/src/b.ts.diff' }]);
+  assert.deepEqual(required, [{ path: 'src/b.ts', diffs: ['/tmp/k8owl/diff/src/b.ts.diff'] }]);
 });
 
-test('requiredReads: 前回からの差分を読む再レビューでは、変わったファイルと前回の読み残しを読む', () => {
+test('requiredReads: 前回からの差分を読む再レビューでは、変わったファイルと、抜けたファイルと、前回の読み残しを読む', () => {
   const required = requiredReads(
     context({
       lastReviewedSha: 'aaaaaaa',
       changedSinceLastReview: {
-        baseSha: 'aaaaaaa',
-        files: [
-          { filename: 'src/a.ts', status: 'modified', hasPatch: true },
-          { filename: 'README.md', status: 'modified', hasPatch: true },
-        ],
         deltaDir: '/tmp/k8owl/delta',
+        changed: [{ filename: 'src/a.ts', hasPatch: true }],
+        left: [
+          { filename: 'tests/a.test.ts', hasPatch: true },
+          { filename: 'gone.png', hasPatch: false },
+        ],
       },
       previouslyUnread: ['src/b.ts'],
     }),
     [],
   );
   assert.deepEqual(required, [
-    { path: 'src/a.ts', diffFile: '/tmp/k8owl/diff/src/a.ts.diff', deltaFile: '/tmp/k8owl/delta/src/a.ts.diff' },
-    { path: 'src/b.ts', diffFile: '/tmp/k8owl/diff/src/b.ts.diff' },
+    { path: 'src/a.ts', diffs: ['/tmp/k8owl/delta/src/a.ts.diff', '/tmp/k8owl/diff/src/a.ts.diff'] },
+    { path: 'src/b.ts', diffs: ['/tmp/k8owl/diff/src/b.ts.diff'] },
+    { path: 'tests/a.test.ts', diffs: ['/tmp/k8owl/delta/tests/a.test.ts.diff'] },
   ]);
 });
 
-test('requiredReads: 前回から変わったファイルがわからないときは、前回の読み残しがあってもすべて読む', () => {
-  const required = requiredReads(context({ lastReviewedSha: 'aaaaaaa', previouslyUnread: ['src/b.ts'] }), []);
-  assert.deepEqual(
-    required.map((entry) => entry.path),
-    ['src/a.ts', 'src/b.ts', 'pnpm-lock.yaml'],
+test('requiredReads: PR の diff がなく interdiff だけがあるファイルも、読む必要がある', () => {
+  const required = requiredReads(
+    context({
+      lastReviewedSha: 'aaaaaaa',
+      changedSinceLastReview: {
+        deltaDir: '/tmp/k8owl/delta',
+        changed: [{ filename: 'logo.png', hasPatch: true }],
+        left: [],
+      },
+    }),
+    [],
   );
+  assert.deepEqual(required, [{ path: 'logo.png', diffs: ['/tmp/k8owl/delta/logo.png.diff'] }]);
+});
+
+test('requiredReads: PR 全体を読み直す再レビューでは、すべてのファイルを PR の diff で読み、抜けたファイルも読む', () => {
+  const required = requiredReads(
+    context({
+      lastReviewedSha: 'aaaaaaa',
+      changedSinceLastReview: {
+        deltaDir: '/tmp/k8owl/delta',
+        changed: null,
+        left: [{ filename: 'tests/a.test.ts', hasPatch: true }],
+      },
+      previouslyUnread: ['src/b.ts'],
+    }),
+    ['pnpm-lock.yaml'],
+  );
+  assert.deepEqual(required, [
+    { path: 'src/a.ts', diffs: ['/tmp/k8owl/diff/src/a.ts.diff'] },
+    { path: 'src/b.ts', diffs: ['/tmp/k8owl/diff/src/b.ts.diff'] },
+    { path: 'tests/a.test.ts', diffs: ['/tmp/k8owl/delta/tests/a.test.ts.diff'] },
+  ]);
 });
 
 const lines = (counts: Record<string, number>) => (filePath: string) => counts[filePath] ?? 0;
@@ -173,9 +201,9 @@ const lines = (counts: Record<string, number>) => (filePath: string) => counts[f
 test('unreadFromLog: 開いていない diff と途中までしか読んでいない diff を読み残しにする', () => {
   const unread = unreadFromLog({
     required: [
-      { path: 'src/a.ts', diffFile: '/d/src/a.ts.diff' },
-      { path: 'src/b.ts', diffFile: '/d/src/b.ts.diff' },
-      { path: 'src/c.ts', diffFile: '/d/src/c.ts.diff' },
+      { path: 'src/a.ts', diffs: ['/d/src/a.ts.diff'] },
+      { path: 'src/b.ts', diffs: ['/d/src/b.ts.diff'] },
+      { path: 'src/c.ts', diffs: ['/d/src/c.ts.diff'] },
     ],
     coverage: new Map([
       ['/d/src/b.ts.diff', new Set([1, 2])],
@@ -193,7 +221,7 @@ test('unreadFromLog: 開いていない diff と途中までしか読んでい�
 test('unreadFromLog: 行数が足りていても、先頭から最後の行まで見ていなければ読み残しにする', () => {
   // Read はファイル末尾の改行のあとにも空の行番号を 1 つ出す
   const unread = unreadFromLog({
-    required: [{ path: 'src/a.ts', diffFile: '/d/src/a.ts.diff' }],
+    required: [{ path: 'src/a.ts', diffs: ['/d/src/a.ts.diff'] }],
     coverage: new Map([['/d/src/a.ts.diff', new Set([2, 3, 4])]]),
     countLines: lines({ '/d/src/a.ts.diff': 3 }),
     language: 'ja',
@@ -201,19 +229,24 @@ test('unreadFromLog: 行数が足りていても、先頭から最後の行ま�
   assert.deepEqual(unread, [{ path: 'src/a.ts', reason: 'diff を 3 行中 2 行しか読んでいない' }]);
 });
 
-test('unreadFromLog: 前回からの interdiff を最後まで読んだファイルは読んだことにする', () => {
-  const unread = unreadFromLog({
-    required: [{ path: 'src/a.ts', diffFile: '/d/src/a.ts.diff', deltaFile: '/delta/src/a.ts.diff' }],
-    coverage: new Map([['/delta/src/a.ts.diff', new Set([1, 2])]]),
-    countLines: lines({ '/d/src/a.ts.diff': 40, '/delta/src/a.ts.diff': 2 }),
-    language: 'ja',
-  });
-  assert.deepEqual(unread, []);
+test('unreadFromLog: interdiff と PR の diff は、どちらかを最後まで読めば読んだことにする', () => {
+  const unreadAfter = (coverage: Map<string, Set<number>>) =>
+    unreadFromLog({
+      required: [{ path: 'src/a.ts', diffs: ['/delta/src/a.ts.diff', '/d/src/a.ts.diff'] }],
+      coverage,
+      countLines: lines({ '/delta/src/a.ts.diff': 2, '/d/src/a.ts.diff': 3 }),
+      language: 'ja',
+    });
+  assert.deepEqual(unreadAfter(new Map([['/delta/src/a.ts.diff', new Set([1, 2])]])), []);
+  assert.deepEqual(unreadAfter(new Map([['/d/src/a.ts.diff', new Set([1, 2, 3])]])), []);
+  assert.deepEqual(unreadAfter(new Map([['/delta/src/a.ts.diff', new Set([1])]])), [
+    { path: 'src/a.ts', reason: 'diff を 2 行中 1 行しか読んでいない' },
+  ]);
 });
 
 test('unreadFromLog: 実行ログがなければ、読むべきファイルをすべて読み残しにする', () => {
   const unread = unreadFromLog({
-    required: [{ path: 'src/a.ts', diffFile: '/d/src/a.ts.diff' }],
+    required: [{ path: 'src/a.ts', diffs: ['/d/src/a.ts.diff'] }],
     coverage: null,
     countLines: lines({ '/d/src/a.ts.diff': 3 }),
     language: 'en',

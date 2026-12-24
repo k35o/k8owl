@@ -79,11 +79,17 @@ export interface ChangedFileEntry {
   hasPatch: boolean;
 }
 
-export interface CompareInfo {
-  baseSha: string;
-  files: { filename: string; status: string; hasPatch?: boolean }[];
-  /** Directory holding per-file interdiff patches since the last review. */
-  deltaDir?: string | null;
+/** What changed in the PR's own diff since the last review. */
+export interface ChangedSinceReview {
+  /** Holds the `<path>.diff` of every file below that has a patch. */
+  deltaDir: string;
+  /**
+   * Files the PR changed since then; their patch is the interdiff. null when
+   * the whole PR has to be read again.
+   */
+  changed: { filename: string; hasPatch: boolean }[] | null;
+  /** Files that are no longer in the PR's diff; their patch is the reviewed diff. */
+  left: { filename: string; hasPatch: boolean }[];
 }
 
 export interface LinkedIssue {
@@ -124,8 +130,8 @@ export interface ReviewContext {
   issueComments: ThreadComment[];
   lastReviewedSha: string | null;
   sameAsLastReview: boolean;
-  /** null without a last review to compare with, and when not every file changed since then is known. */
-  changedSinceLastReview: CompareInfo | null;
+  /** null without a last review to compare with, and when neither the commit nor the diff changed. */
+  changedSinceLastReview: ChangedSinceReview | null;
   /** Files known to have changed since the last review, through the PR or its base; null when it could not be compared. */
   touchedSinceLastReview: string[] | null;
   /** Files the last review could not read through that are still in the diff. */

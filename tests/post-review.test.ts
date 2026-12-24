@@ -223,9 +223,10 @@ test('filterResolvableRootIds: 前回からの変更が何件あっても、変�
     { filename: 'src/a.ts', status: 'modified', sha: 'a' },
     { filename: 'src/b.ts', status: 'modified', sha: 'b' },
   ];
+  const ahead = { status: 'ahead', commits: [] };
   for (const count of [200, 201, 299, 300]) {
     const docs = Array.from({ length: count }, (_, i) => ({ filename: `docs/${i}.md`, status: 'modified', sha: 'doc' }));
-    const touched = filesTouchedSince({ reviewed: { files }, since: { files: docs }, files });
+    const touched = filesTouchedSince({ reviewed: { ...ahead, files }, since: { ...ahead, files: docs }, files });
     assert.deepEqual(filterResolvableRootIds([1, 2, 3], threadsTouched(touched)).allowed, [3], `${count} 件`);
   }
 });

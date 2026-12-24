@@ -494,7 +494,7 @@ function main(): void {
         ? requiredReads(context, config.ignore)
         : files
             .filter((file) => file.patch && !matchesAnyGlob(file.filename, config.ignore))
-            .map((file) => ({ path: file.filename, diffFile: '' })),
+            .map((file) => ({ path: file.filename, diffs: [''] })),
       coverage: messages ? readCoverage(messages) : null,
       countLines,
       language: config.language,

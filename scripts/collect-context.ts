@@ -34,7 +34,7 @@ import {
 } from './lib/markers.ts';
 import type {
   ChangedFileEntry,
-  CompareInfo,
+  ChangedSinceReview,
   DigestRange,
   DigestUpdate,
   LastReviewMeta,
@@ -54,7 +54,7 @@ const REVIEW_LIMIT = 15;
 const ISSUE_COMMENT_LIMIT = 30;
 // The compare API returns no more files than this and does not say that it left any out.
 const COMPARE_FILE_CAP = 300;
-const COMPARE_FILE_LIMIT = 200;
+const RE_REVIEW_FILE_LIMIT = 200;
 const LINKED_ISSUE_LIMIT = 5;
 const LINKED_ISSUE_BODY_LIMIT = 1500;
 const COMMIT_MESSAGE_LIMIT = 20;
@@ -197,17 +197,24 @@ export function extractLastReviewMeta(reviews: any[], botName: string): LastRevi
  * Where an incremental review starts from. A review that did not record which
  * files it left unread cannot be the start: the next prompt would present
  * those files as already reviewed.
+ *
+ * @param now the PR's head, with its diff and that diff's fingerprint, and the
+ *   head compared with the last reviewed commit
  */
 export function reviewBaseline(
   lastMeta: LastReviewMeta | null,
-  headSha: string,
-  diffPaths: Set<string>,
+  now: { sha: string; diff: string; files: DiffFile[]; since: Comparison | null },
 ): { lastReviewedSha: string | null; sameAsLastReview: boolean; previouslyUnread: string[] } {
   if (!lastMeta?.unread) return { lastReviewedSha: null, sameAsLastReview: false, previouslyUnread: [] };
+  const inPr = new Set(now.files.map((file) => file.filename));
+  const renamed = renamesByOldName(now.since);
   return {
     lastReviewedSha: lastMeta.sha,
-    sameAsLastReview: lastMeta.sha === headSha,
-    previouslyUnread: lastMeta.unread.filter((filePath) => diffPaths.has(filePath)),
+    // Moving the PR to another base changes its diff without a new commit.
+    sameAsLastReview: lastMeta.sha === now.sha && lastMeta.diff === now.diff,
+    previouslyUnread: lastMeta.unread
+      .map((filePath) => renamed.get(filePath)?.filename ?? filePath)
+      .filter((filePath) => inPr.has(filePath)),
   };
 }
 
@@ -222,6 +229,8 @@ interface DiffFile {
 
 /** What k8owl reads of a `repos/{repo}/compare/{a}...{b}` response. */
 interface Comparison {
+  status: string;
+  commits: { parents: unknown[] }[];
   files: DiffFile[];
 }
 
@@ -384,25 +393,76 @@ function writePatchFile(baseDir: string, filename: string, patch: string): boole
 // The API reports the deleted blob for a removed file.
 const blobOf = (file: DiffFile) => (file.status === 'removed' ? null : file.sha);
 
+const renamesByOldName = (since: Comparison | null): ReadonlyMap<string | undefined, DiffFile> =>
+  new Map(since?.files.map((file) => [file.previous_filename, file]));
+
 /**
- * The files changed since the last review, with each one's patch written under
- * `deltaDir`.
+ * What changed in the PR's own diff since the last review, with the diff to
+ * read for each file written under `deltaDir`. Files are compared by their
+ * diff in the PR, so a merge from the base branch adds none to the list and a
+ * force push hides none from it.
  *
- * @param compare `repos/{repo}/compare/{baseSha}...{head}` response, null when the call failed
- * @returns null when not every changed file is known: the call failed, or there
- *   are more than `COMPARE_FILE_LIMIT`
+ * @param reviewed the diff the last review saw, as the compare API returns it
+ * @param reviewedDiff the fingerprint that review recorded
+ * @param since the head compared with the last reviewed commit
+ * @param files REST `pulls/{n}/files` entries of the head
  */
-export function summarizeChangedSince(compare: any, baseSha: string, deltaDir: string): CompareInfo | null {
-  if (!compare?.files || compare.files.length > COMPARE_FILE_LIMIT) return null;
-  fs.mkdirSync(deltaDir, { recursive: true });
+export function summarizeChangedSince({
+  reviewed,
+  reviewedDiff,
+  since,
+  files,
+  deltaDir,
+}: {
+  reviewed: Comparison | null;
+  reviewedDiff: string | null;
+  since: Comparison | null;
+  files: DiffFile[];
+  deltaDir: string;
+}): ChangedSinceReview {
+  const lastFiles = reviewed?.files ?? [];
+  const before = new Map(lastFiles.map((file) => [file.filename, file]));
+  const inPr = new Set(files.map((file) => file.filename));
+  const listed = new Map(since?.files.map((file) => [file.filename, file]));
+  const renamed = renamesByOldName(since);
+  // The comparison starts at the merge base, so it shows what the push changed
+  // only when the reviewed commit is an ancestor of the head.
+  const isAhead = since?.status === 'ahead' || since?.status === 'identical';
+  const hasNoMerge = isAhead && since.commits.every((commit) => commit.parents.length < 2);
+
+  const changed = files.filter((file) => {
+    // A hunk that only moved looks the same; without a merge, the PR moved it.
+    if (hasNoMerge && listed.has(file.filename)) return true;
+    const last = before.get(file.filename);
+    return !last || diffFingerprint([last]) !== diffFingerprint([file]);
+  });
+  // The compare API cuts a large diff short without saying so.
+  const isRebuilt = diffFingerprint(lastFiles) === reviewedDiff;
+  const isWhole = !isRebuilt || changed.length > RE_REVIEW_FILE_LIMIT;
+
+  const interdiff = (filename: string): string | undefined => {
+    const edit = listed.get(filename);
+    // For a file the push put back, only the PR's diff shows the lines it lost.
+    if (!isAhead || isWhole || !edit || edit.status === 'added') return undefined;
+    return before.has(edit.previous_filename ?? filename) ? edit.patch : undefined;
+  };
+  const left = lastFiles.filter((file) => {
+    if (inPr.has(file.filename)) return false;
+    const now = renamed.get(file.filename) ?? listed.get(file.filename);
+    if (!now) return !isAhead || since.files.length >= COMPARE_FILE_CAP;
+    // The base may have taken in the same change, and the interdiff of a
+    // renamed file shows what became of it.
+    return blobOf(now) !== blobOf(file) && !(inPr.has(now.filename) && interdiff(now.filename));
+  });
+
+  const write = (filename: string, patch: string | undefined) => ({
+    filename,
+    hasPatch: patch ? writePatchFile(deltaDir, filename, patch) : false,
+  });
   return {
-    baseSha,
-    files: compare.files.map((file: any) => ({
-      filename: file.filename,
-      status: file.status,
-      hasPatch: file.patch ? writePatchFile(deltaDir, file.filename, file.patch) : false,
-    })),
     deltaDir,
+    changed: isWhole ? null : changed.map((file) => write(file.filename, interdiff(file.filename))),
+    left: left.map((file) => write(file.filename, file.patch)),
   };
 }
 
@@ -469,20 +529,27 @@ function main(): void {
     return reply?.files ? reply : null;
   };
   const baseSha: string = ghJson(['api', `repos/${repo}/pulls/${number}`]).base.sha;
-  const { lastReviewedSha, sameAsLastReview, previouslyUnread } = reviewBaseline(
-    lastMeta,
-    headSha,
-    new Set(files.map((file) => file.filename)),
-  );
-  let changedSinceLastReview: CompareInfo | null = null;
+  const since = lastMeta && compare(`${lastMeta.sha}...${headSha}`);
+  const { lastReviewedSha, sameAsLastReview, previouslyUnread } = reviewBaseline(lastMeta, {
+    sha: headSha,
+    diff: fingerprint,
+    files,
+    since,
+  });
+  let changedSinceLastReview: ChangedSinceReview | null = null;
   let touchedSinceLastReview: string[] | null = sameAsLastReview ? [] : null;
   if (lastMeta && lastReviewedSha && !sameAsLastReview) {
-    const since = compare(`${lastReviewedSha}...${headSha}`);
     const reviewed = lastMeta.base ? compare(`${lastMeta.base}...${lastReviewedSha}`) : null;
-    changedSinceLastReview = summarizeChangedSince(since, lastReviewedSha, path.join(outDir, 'delta'));
+    changedSinceLastReview = summarizeChangedSince({
+      reviewed,
+      reviewedDiff: lastMeta.diff,
+      since,
+      files,
+      deltaDir: path.join(outDir, 'delta'),
+    });
     touchedSinceLastReview = filesTouchedSince({ reviewed, since, files });
-    if (!changedSinceLastReview) {
-      warning('Could not list every file changed since the last reviewed SHA (force push, or too many files); running a full review.');
+    if (!changedSinceLastReview.changed) {
+      warning('Could not narrow down what changed in the PR since the last review; running a full review.');
     }
   }
 

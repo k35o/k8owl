@@ -181,6 +181,30 @@ test('変更されたファイルだけで大きい PR は、一覧を先頭 100
   assert.deepEqual(reductions, ['変更ファイルの一覧を先頭 100 件に絞った']);
 });
 
+test('再レビューで読ませるファイルが上限の 200 件あり、どれにも interdiff がなくても、予算に収まる', () => {
+  const changedFiles = range(200, (i) =>
+    file(`packages/ui/src/components/data-display/table/rows/part-${i}/part-${i}.stories.tsx`, 'modified', 12, 3),
+  );
+
+  const { prompt } = buildPromptWithinBudget(
+    params({
+      config: { ...resolveConfig({}, null), language: 'ja', instructions: 'default' },
+      context: context({
+        changedFiles,
+        lastReviewedSha: 'f25ce8ca47a6f68f0390490f1a9e65f46c2bb60c',
+        changedSinceLastReview: {
+          deltaDir: '/home/runner/work/_temp/k8owl/delta',
+          changed: changedFiles.map(({ filename }) => ({ filename, hasPatch: false })),
+          left: [],
+        },
+      }),
+    }),
+  );
+
+  assert.ok(prompt !== null);
+  assert.ok(prompt.includes('- packages/ui/src/components/data-display/table/rows/part-199/part-199.stories.tsx\n'));
+});
+
 test('会話が大きいときは、未解決の自分のスレッドを残して解決済みとコメント履歴を省く', () => {
   const resolved = range(60, (i) =>
     thread({ rootId: 1000 + i, isResolved: true, comments: [{ author: 'k8o', isBot: false, body: '解決済みの論点'.repeat(200) }] }),
