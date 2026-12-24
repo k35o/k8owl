@@ -397,6 +397,7 @@ test('finding マーカーは parseFindingMarker で roundtrip し、strip で�
 
 test('meta マーカーは extractLastReviewMeta で roundtrip する', () => {
   const sha = 'f'.repeat(40);
+  const base = 'b'.repeat(40);
   const diff = 'a'.repeat(64);
   const body = buildReviewBody({
     summary: 'サマリ',
@@ -405,6 +406,7 @@ test('meta マーカーは extractLastReviewMeta で roundtrip する', () => {
     language: 'ja',
     meta: {
       sha,
+      base,
       diff,
       instructions: 'default',
       model: 'sonnet',
@@ -415,6 +417,7 @@ test('meta マーカーは extractLastReviewMeta で roundtrip する', () => {
   const reviews = [{ author: { login: 'k35o-bot' }, state: 'COMMENTED', body }];
   assert.deepEqual(extractLastReviewMeta(reviews, 'k35o-bot[bot]'), {
     sha,
+    base,
     diff,
     state: 'COMMENTED',
     unthreadedFindings: 0,

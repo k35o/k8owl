@@ -135,12 +135,15 @@ export interface ReviewContext {
   linkedIssues?: LinkedIssue[];
   commitMessages?: string[];
   digestUpdates?: DigestUpdate[];
+  baseSha?: string;
   diffFingerprint?: string;
 }
 
 /** What the newest k8owl review recorded in its meta marker. */
 export interface LastReviewMeta {
   sha: string;
+  /** The PR's base commit then: that review saw the diff `base...sha`. */
+  base: string | null;
   diff: string | null;
   state: string;
   /** 🔴/🟡 findings that review posted only in its body, so no thread tracks them. */

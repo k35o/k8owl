@@ -34,11 +34,12 @@ test('extractLastReviewMeta: サフィックスなし login の bot レビュー
     {
       author: { login: 'k35o-bot' },
       state: 'DISMISSED',
-      body: 'new <!-- k8owl:meta {"sha":"bbbbbbb","diff":"f00d","unthreadedFindings":1,"unread":["src/a.ts"]} -->',
+      body: 'new <!-- k8owl:meta {"sha":"bbbbbbb","base":"ccccccc","diff":"f00d","unthreadedFindings":1,"unread":["src/a.ts"]} -->',
     },
   ];
   assert.deepEqual(extractLastReviewMeta(reviews, BOT_NAME), {
     sha: 'bbbbbbb',
+    base: 'ccccccc',
     diff: 'f00d',
     state: 'DISMISSED',
     unthreadedFindings: 1,
@@ -56,11 +57,12 @@ test('extractLastReviewMeta: 記録していない項目や形の違う値は nu
     {
       author: { login: 'k35o-bot' },
       state: 'COMMENTED',
-      body: '<!-- k8owl:meta {"sha":"aaaaaaa","unthreadedFindings":"0","unread":-1} -->',
+      body: '<!-- k8owl:meta {"sha":"aaaaaaa","base":"../../evil","unthreadedFindings":"0","unread":-1} -->',
     },
   ];
   assert.deepEqual(extractLastReviewMeta(reviews, BOT_NAME), {
     sha: 'aaaaaaa',
+    base: null,
     diff: null,
     state: 'COMMENTED',
     unthreadedFindings: null,
@@ -81,6 +83,7 @@ test('extractLastReviewMeta: 読み残しを件数だけで記録したマーカ
 
 const lastMeta = {
   sha: 'aaaaaaa',
+  base: 'ccccccc',
   diff: 'f00d',
   state: 'COMMENTED',
   unthreadedFindings: 0,

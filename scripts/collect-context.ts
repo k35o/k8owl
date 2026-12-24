@@ -161,6 +161,10 @@ export function extractLastReviewMeta(reviews: any[], botName: string): LastRevi
     Number.isInteger(value) && (value as number) >= 0 ? (value as number) : null;
   const paths = (value: unknown): string[] | null =>
     Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : null;
+  // Commits are interpolated into a compare API path later; accept only
+  // something commit-shaped (review bodies are editable after the fact).
+  const commit = (value: unknown): string | null =>
+    typeof value === 'string' && /^[0-9a-f]{7,40}$/i.test(value) ? value : null;
   for (const review of [...reviews].reverse()) {
     if (!sameLogin(review.author?.login, botName)) continue;
     // buildReviewBody appends the marker last; the body's prefix is
@@ -169,11 +173,11 @@ export function extractLastReviewMeta(reviews: any[], botName: string): LastRevi
     if (!match) continue;
     try {
       const meta = JSON.parse(match[1]!);
-      // The SHA is interpolated into a compare API path later; accept only
-      // something commit-shaped (review bodies are editable after the fact).
-      if (typeof meta.sha === 'string' && /^[0-9a-f]{7,40}$/i.test(meta.sha)) {
+      const sha = commit(meta.sha);
+      if (sha) {
         return {
-          sha: meta.sha,
+          sha,
+          base: commit(meta.base),
           diff: typeof meta.diff === 'string' ? meta.diff : null,
           state: String(review.state ?? ''),
           unthreadedFindings: count(meta.unthreadedFindings),
@@ -419,6 +423,7 @@ function main(): void {
     }),
   );
 
+  const baseSha: string = ghJson(['api', `repos/${repo}/pulls/${number}`]).base.sha;
   const { lastReviewedSha, sameAsLastReview, previouslyUnread } = reviewBaseline(
     lastMeta,
     headSha,
@@ -480,6 +485,7 @@ function main(): void {
     linkedIssues,
     commitMessages,
     digestUpdates,
+    baseSha,
     diffFingerprint: fingerprint,
   };
 

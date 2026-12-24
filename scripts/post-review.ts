@@ -32,7 +32,13 @@ import { mergeContinuation, parseContinuation } from './lib/continuation.ts';
 import { repairLiteralEscapes } from './lib/escapes.ts';
 import { failureDetail, gh, ghJson, ghPaginate } from './lib/gh.ts';
 import { matchesAnyGlob } from './lib/glob.ts';
-import { type MetaValue, renderFindingMarker, renderMetaMarker, RESOLUTION_ACCEPTED_MARKER } from './lib/markers.ts';
+import {
+  type MetaValue,
+  renderFindingMarker,
+  renderMetaMarker,
+  RESOLUTION_ACCEPTED_MARKER,
+  type ReviewMeta,
+} from './lib/markers.ts';
 import { MESSAGES } from './lib/messages.ts';
 import { isValidAnchor, parsePatchLines, type PatchLines } from './lib/patch.ts';
 import {
@@ -515,8 +521,9 @@ function main(): void {
     largeLabel: pr.labels.includes(LARGE_LABEL),
     unread: unread.length,
   });
-  const metaFor = (inlinePosted: boolean): Record<string, MetaValue> => ({
+  const metaFor = (inlinePosted: boolean): ReviewMeta => ({
     sha: headSha,
+    base: context?.baseSha ?? '',
     diff: context?.diffFingerprint ?? '',
     instructions: config.instructions,
     model: config.model,
