@@ -44,6 +44,7 @@ import {
 } from './lib/prompt.ts';
 import {
   countLines,
+  filesToReview,
   filterUnread,
   loadExecutionLogs,
   mergeUnread,
@@ -54,6 +55,7 @@ import {
 import { requireEnv } from './lib/env.ts';
 import type {
   ChangedFileEntry,
+  CompareInfo,
   DigestUpdate,
   Language,
   ReviewConfig,
@@ -280,61 +282,79 @@ function conversationSection(context: ReviewContext | null): string | null {
   return lines.join('\n');
 }
 
-function reviewScope(context: ReviewContext | null, onDemand: boolean): string[] {
-  const parts: string[] = [];
-  if (onDemand) {
-    parts.push('この実行はユーザーの明示的な `/k8owl review` コマンドによる再レビューです。');
+const RECHECK = '未解決スレッドの再確認と、前回見送った観点の再検証を中心に行ってください。';
+
+function changedScope(context: ReviewContext, changed: CompareInfo, ignore: string[]): string {
+  const reviewed = `あなたはこの PR を commit \`${context.lastReviewedSha}\` 時点でレビュー済みです。`;
+  const files = filesToReview(context, ignore).filter((file) => !context.previouslyUnread?.includes(file.path));
+  if (files.length === 0) {
+    return `${reviewed}それ以降の差分に、前回読み終えたこの PR のファイルは含まれていません。${RECHECK}`;
   }
-  const changed = context?.changedSinceLastReview;
-  if (context?.sameAsLastReview) {
-    parts.push(
-      'この commit は前回のレビュー時点から変わっていません（新しい push はありません）。' +
-        '未解決スレッドの再確認と、前回見送った観点の再検証を中心に行ってください。',
-    );
-  } else if (changed) {
-    const fileList = changed.files
-      .map(
-        (file) =>
-          `- ${file.filename} (${file.status})` +
-          (file.hasPatch === false ? '（差分ファイルなし）' : ''),
-      )
-      .join('\n');
-    parts.push(
-      `あなたはこの PR を commit \`${context.lastReviewedSha}\` 時点でレビュー済みです。` +
-        'それ以降に変更されたのは以下のファイルです:\n\n' +
-        fileList +
-        (changed.deltaDir
-          ? `\n\n前回からの差分そのもの（interdiff）は \`${changed.deltaDir}/<path>.diff\` にあります。\`Read\` で最後の行まで読んでください。`
-          : '') +
-        '\n\nまずこの範囲を精読し、PR 全体のファイル別 diff は影響範囲・整合性の確認に使ってください。' +
-        '前回から変わっていない部分への新規指摘は、上の範囲との相互作用で新たに問題になった場合に限ります。',
-    );
-  } else if (context?.lastReviewedSha) {
-    parts.push(
-      '前回レビュー済みですが、それ以降に変わったファイルを特定できませんでした（force push されたか、変わったファイルが多すぎます）。' +
-        'PR 全体をフルレビューしてください。',
-    );
-  }
-  return parts;
+  const statuses = new Map(changed.files.map((file) => [file.filename, file.status]));
+  const fileList = files.map(({ path: filePath, diffFile, deltaFile }) => {
+    const noInterdiff = diffFile ? `（interdiff なし — \`${diffFile}\` を最後の行まで読む）` : '（diff ファイルなし）';
+    return `- ${filePath} (${statuses.get(filePath)})${deltaFile ? '' : noInterdiff}`;
+  });
+  return (
+    `${reviewed}この PR の変更ファイルのうち、それ以降に変わった次のファイルを読んでください:\n\n` +
+    fileList.join('\n') +
+    (files.some((file) => file.deltaFile)
+      ? `\n\n前回からの差分そのもの（interdiff）は \`${changed.deltaDir}/<path>.diff\` にあります。\`Read\` で最後の行まで読んでください。`
+      : '') +
+    '\n\nまずこの範囲を精読し、PR 全体のファイル別 diff は影響範囲・整合性の確認に使ってください。' +
+    '前回から変わっていない部分への新規指摘は、上の範囲との相互作用で新たに問題になった場合に限ります。'
+  );
 }
 
-function scopeSection(context: ReviewContext | null, onDemand: boolean, continuing: boolean): string | null {
-  const parts = continuing
-    ? [
-        'この実行では、直前に別のセッションがこの PR をレビューしました。あなたはその続きとして、' +
-          '直前のレビューが diff を最後まで読まなかったファイルを読みます。' +
-          '以下の「前回のレビュー」は、この直前のレビューのことです。',
-      ]
-    : reviewScope(context, onDemand);
-  if (context?.previouslyUnread?.length) {
-    parts.push(
-      '前回のレビューで読み切れなかったファイル（前回は読んでいません）:\n\n' +
-        context.previouslyUnread.map((filePath) => `- ${filePath}`).join('\n') +
-        `\n\n前回から変わっていなくても、今回は \`${context.diffDir}/<path>.diff\` を \`Read\` で最後の行まで読んでください。` +
-        '前回から変わっていない部分への新規指摘の制限は、これらのファイルには当てはまりません。' +
-        '今回も読み切れなければ `unread[]` に挙げてください。',
-    );
+function previouslyUnreadScope(context: ReviewContext, ignore: string[]): string[] {
+  const files = filesToReview(context, ignore).filter((file) => context.previouslyUnread?.includes(file.path));
+  if (files.length === 0) return [];
+  return [
+    '前回のレビューで読み切れなかったファイル（前回は読んでいません）:\n\n' +
+      files.map((file) => `- ${file.path}${file.diffFile ? '' : '（diff ファイルなし）'}`).join('\n') +
+      `\n\n前回から変わっていなくても、今回は \`${context.diffDir}/<path>.diff\` を \`Read\` で最後の行まで読んでください。` +
+      '前回から変わっていない部分への新規指摘の制限は、これらのファイルには当てはまりません。' +
+      '今回も読み切れなければ `unread[]` に挙げてください。',
+  ];
+}
+
+function reviewScope(context: ReviewContext, ignore: string[]): string[] {
+  if (context.sameAsLastReview) {
+    return [
+      `この commit は前回のレビュー時点から変わっていません（新しい push はありません）。${RECHECK}`,
+      ...previouslyUnreadScope(context, ignore),
+    ];
   }
+  if (context.changedSinceLastReview) {
+    return [
+      changedScope(context, context.changedSinceLastReview, ignore),
+      ...previouslyUnreadScope(context, ignore),
+    ];
+  }
+  if (!context.lastReviewedSha) return [];
+  return [
+    '前回レビュー済みですが、それ以降に変わったファイルを特定できませんでした（force push されたか、変わったファイルが多すぎます）。' +
+      'PR 全体をフルレビューしてください。',
+  ];
+}
+
+function scopeSection(
+  context: ReviewContext | null,
+  onDemand: boolean,
+  continuing: boolean,
+  ignore: string[],
+): string | null {
+  const parts: string[] = [];
+  if (continuing) {
+    parts.push(
+      'この実行では、直前に別のセッションがこの PR をレビューしました。あなたはその続きとして、' +
+        '直前のレビューが diff を最後まで読まなかったファイルを読みます。' +
+        '以下の「前回のレビュー」は、この直前のレビューのことです。',
+    );
+  } else if (onDemand) {
+    parts.push('この実行はユーザーの明示的な `/k8owl review` コマンドによる再レビューです。');
+  }
+  if (context) parts.push(...(continuing ? previouslyUnreadScope(context, ignore) : reviewScope(context, ignore)));
   if (parts.length === 0) return null;
   return `## 今回のレビュー範囲\n\n${parts.join('\n\n')}\n`;
 }
@@ -503,7 +523,7 @@ export function buildReviewPrompt({
   const diffFiles = diffFilesSection(context, listing);
   if (diffFiles) sections.push(diffFiles);
 
-  const scope = scopeSection(context, onDemand, firstPass !== null);
+  const scope = scopeSection(context, onDemand, firstPass !== null, config.ignore);
   if (scope) sections.push(scope);
 
   const conversation = conversationSection(context);

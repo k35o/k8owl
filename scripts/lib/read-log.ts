@@ -6,12 +6,18 @@ import { matchesAnyGlob } from './glob.ts';
 import { MESSAGES } from './messages.ts';
 import type { Language, ReviewContext, UnreadEntry } from './types.ts';
 
-/** A changed file whose diff the review session has to read, and where that diff is. */
-export interface RequiredRead {
+/** A changed file this review covers, and where its diffs are. */
+export interface FileToReview {
   path: string;
-  diffFile: string;
+  /** Missing when GitHub sent no patch for the file. */
+  diffFile?: string;
   /** Interdiff since the last review; reading it in full stands in for the whole diff. */
   deltaFile?: string;
+}
+
+/** A file whose diff the review session has to read. */
+export interface RequiredRead extends FileToReview {
+  diffFile: string;
 }
 
 type Coverage = Map<string, Set<number>>;
@@ -112,11 +118,11 @@ export function readCoverage(messages: readonly unknown[]): Coverage {
 }
 
 /**
- * The diffs this review has to read itself. Files the last review read and
- * that did not change since are left out: its unread list already says
+ * The changed files this review has to cover itself. Files the last review read
+ * and that did not change since are left out: its unread list already says
  * which files it did not read.
  */
-export function requiredReads(context: ReviewContext, ignore: string[]): RequiredRead[] {
+export function filesToReview(context: ReviewContext, ignore: string[]): FileToReview[] {
   const changed = context.changedSinceLastReview;
   const previouslyUnread = new Set(context.previouslyUnread ?? []);
   const deltaFiles = new Map(
@@ -130,17 +136,20 @@ export function requiredReads(context: ReviewContext, ignore: string[]): Require
   const incremental = context.lastReviewedSha !== null && (context.sameAsLastReview || changed !== null);
 
   return context.changedFiles
-    .filter((file) => file.hasPatch && !matchesAnyGlob(file.filename, ignore))
+    .filter((file) => !matchesAnyGlob(file.filename, ignore))
     .filter((file) => !incremental || previouslyUnread.has(file.filename) || changedSince.has(file.filename))
     .map((file) => {
-      const entry: RequiredRead = {
-        path: file.filename,
-        diffFile: path.resolve(context.diffDir, `${file.filename}.diff`),
-      };
+      const entry: FileToReview = { path: file.filename };
+      if (file.hasPatch) entry.diffFile = path.resolve(context.diffDir, `${file.filename}.diff`);
       const deltaFile = previouslyUnread.has(file.filename) ? undefined : deltaFiles.get(file.filename);
       if (deltaFile) entry.deltaFile = deltaFile;
       return entry;
     });
+}
+
+/** The files to review whose reading the execution log can show: those with a diff. */
+export function requiredReads(context: ReviewContext, ignore: string[]): RequiredRead[] {
+  return filesToReview(context, ignore).filter((file): file is RequiredRead => file.diffFile !== undefined);
 }
 
 /** Required diffs the execution log shows were not read to the last line. */
