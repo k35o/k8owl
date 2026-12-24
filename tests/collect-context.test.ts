@@ -502,6 +502,27 @@ test('summarizeChangedSince: base を取り込んでいない push で触った�
   assert.deepEqual(result, { changed: { 'src/a.ts': '@@ -1 +1 @@\n-base\n+since\n' }, left: {} });
 });
 
+test('summarizeChangedSince: base の取り込みで PR の差分に新しく出た行が interdiff になければ、PR の diff も続けて読ませる', () => {
+  const merge = (now: string) =>
+    changedSince({
+      before: [diffFile('src/a.ts', 'a')],
+      now: [diffFile('src/a.ts', 'a2', { patch: now })],
+      since: comparison([pushed('src/a.ts', 'a', 'a2')], { merged: true }),
+    }).changed;
+  const interdiff = '@@ -1 +1 @@\n-a\n+a2\n';
+  assert.deepEqual(merge('@@ -1 +1 @@\n-base\n+a2'), { 'src/a.ts': interdiff });
+  assert.deepEqual(
+    merge('@@ -1,2 +1 @@\n-base\n-fixed on main\n+a2'),
+    {
+      'src/a.ts':
+        interdiff +
+        '# ここから下は、このファイルの PR の diff（base の変更と重なり、上の差分に出ない変更があるため）\n' +
+        '@@ -1,2 +1 @@\n-base\n-fixed on main\n+a2\n',
+    },
+    'base が足した行を、取り込みのときに落とした',
+  );
+});
+
 test('summarizeChangedSince: 前回のあとで PR に加わったファイルには、interdiff をつけない', () => {
   const result = changedSince({
     before: [diffFile('src/a.ts', 'a')],

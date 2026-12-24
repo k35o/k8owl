@@ -393,6 +393,11 @@ function writePatchFile(baseDir: string, filename: string, patch: string): boole
 // The API reports the deleted blob for a removed file.
 const blobOf = (file: DiffFile) => (file.status === 'removed' ? null : file.sha);
 
+const editsOf = (file: DiffFile): string[] => file.patch?.match(/^[+-].*$/gm) ?? [];
+
+const PR_DIFF_HEADING =
+  '# ここから下は、このファイルの PR の diff（base の変更と重なり、上の差分に出ない変更があるため）';
+
 const renamesByOldName = (since: Comparison | null): ReadonlyMap<string | undefined, DiffFile> =>
   new Map(since?.files.map((file) => [file.previous_filename, file]));
 
@@ -422,7 +427,7 @@ export function summarizeChangedSince({
 }): ChangedSinceReview {
   const lastFiles = reviewed?.files ?? [];
   const before = new Map(lastFiles.map((file) => [file.filename, file]));
-  const inPr = new Set(files.map((file) => file.filename));
+  const inPr = new Map(files.map((file) => [file.filename, file]));
   const listed = new Map(since?.files.map((file) => [file.filename, file]));
   const renamed = renamesByOldName(since);
   // The comparison starts at the merge base, so it shows what the push changed
@@ -440,11 +445,14 @@ export function summarizeChangedSince({
   const isRebuilt = diffFingerprint(lastFiles) === reviewedDiff;
   const isWhole = !isRebuilt || changed.length > RE_REVIEW_FILE_LIMIT;
 
-  const interdiff = (filename: string): string | undefined => {
-    const edit = listed.get(filename);
+  const interdiff = (file: DiffFile): string | undefined => {
+    const edit = listed.get(file.filename);
+    const last = before.get(edit?.previous_filename ?? file.filename);
     // For a file the push put back, only the PR's diff shows the lines it lost.
-    if (!isAhead || isWhole || !edit || edit.status === 'added') return undefined;
-    return before.has(edit.previous_filename ?? filename) ? edit.patch : undefined;
+    if (!isAhead || isWhole || !last || !edit?.patch || edit.status === 'added') return undefined;
+    const shown = new Set([...editsOf(last), ...editsOf(edit)]);
+    const isExplained = editsOf(file).every((line) => shown.has(line));
+    return isExplained ? edit.patch : `${edit.patch}\n${PR_DIFF_HEADING}\n${file.patch}`;
   };
   const left = lastFiles.filter((file) => {
     if (inPr.has(file.filename)) return false;
@@ -452,7 +460,8 @@ export function summarizeChangedSince({
     if (!now) return !isAhead || since.files.length >= COMPARE_FILE_CAP;
     // The base may have taken in the same change, and the interdiff of a
     // renamed file shows what became of it.
-    return blobOf(now) !== blobOf(file) && !(inPr.has(now.filename) && interdiff(now.filename));
+    const current = inPr.get(now.filename);
+    return blobOf(now) !== blobOf(file) && !(current && interdiff(current));
   });
 
   const write = (filename: string, patch: string | undefined) => ({
@@ -461,7 +470,7 @@ export function summarizeChangedSince({
   });
   return {
     deltaDir,
-    changed: isWhole ? null : changed.map((file) => write(file.filename, interdiff(file.filename))),
+    changed: isWhole ? null : changed.map((file) => write(file.filename, interdiff(file))),
     left: left.map((file) => write(file.filename, file.patch)),
   };
 }
