@@ -63,7 +63,7 @@ const diffContext = (overrides: Partial<ReviewContext> = {}): ReviewContext => (
 const rereview = (since: Partial<ChangedSinceReview>, overrides: Partial<ReviewContext> = {}): ReviewContext =>
   diffContext({
     lastReviewedSha: 'prev456',
-    changedSinceLastReview: { deltaDir: '/tmp/k8owl/delta', changed: [], left: [], ...since },
+    changedSinceLastReview: { deltaDir: '/tmp/k8owl/delta', changed: [], left: [], leftPatch: 'interdiff', ...since },
     ...overrides,
   });
 
@@ -276,7 +276,7 @@ test('レビュープロンプト: 前回から変わったファイルは、PR 
   assertReads(context, [`assets/logo.png${NO_DIFF}`, '/tmp/k8owl/delta/data/large.json.diff']);
 });
 
-test('レビュープロンプト: 前回のあとで PR から抜けたファイルは、前回の時点の diff を読ませ、今の diff に行がなくても指摘できると伝える', () => {
+test('レビュープロンプト: 前回のあとで PR から抜けたファイルも読ませ、今の diff に行がなくても指摘できると伝える', () => {
   const context = rereview({
     left: [
       { filename: 'tests/a.test.ts', hasPatch: true },
@@ -286,6 +286,16 @@ test('レビュープロンプト: 前回のあとで PR から抜けたファ�
   });
   assertReads(context, ['/tmp/k8owl/delta/tests/a.test.ts.diff', `assets/old.png${NO_DIFF}`]);
   assert.ok(buildReview({ context }).includes('なければ `path` にそのファイル、`line` に 1 を入れて指摘してください'));
+});
+
+test('レビュープロンプト: PR から抜けたファイルの diff が、前回からの差分か、前回の時点の PR の diff かを伝える', () => {
+  const scopeWith = (leftPatch: ChangedSinceReview['leftPatch']) =>
+    sectionOf(
+      buildReview({ context: rereview({ left: [{ filename: 'tests/a.test.ts', hasPatch: true }], leftPatch }) }),
+      '今回のレビュー範囲',
+    );
+  assert.ok(scopeWith('interdiff').includes('commit `prev456` からの差分（interdiff）が `/tmp/k8owl/delta/<path>.diff` にあります'));
+  assert.ok(scopeWith('reviewed').includes('commit `prev456` の時点の PR の diff が `/tmp/k8owl/delta/<path>.diff` にあります'));
 });
 
 test('レビュープロンプト: 前回から変わったファイルがなければ、空の一覧を出さず、読む必要のある diff がないと伝える', () => {

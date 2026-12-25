@@ -11,8 +11,8 @@ export interface FileToReview {
   path: string;
   /**
    * What the session is asked to read: the file's diff in the PR, the
-   * interdiff since the last review, or, for a file that left the PR, the diff
-   * that review saw.
+   * interdiff since the last review, or, for a file that left the PR, its
+   * patch in `changedSinceLastReview.left`.
    */
   kind: 'diff' | 'interdiff' | 'left';
   /** Diff files that cover it, the one to ask for first; empty when GitHub sent no patch. */
