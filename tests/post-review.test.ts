@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { extractLastReviewMeta } from '../scripts/collect-context.ts';
+import { extractLastReviewMeta, filesTouchedSince } from '../scripts/collect-context.ts';
 import { parseFindingMarker, stripFindingMarkers } from '../scripts/lib/markers.ts';
 import { parsePatchLines } from '../scripts/lib/patch.ts';
 import {
@@ -193,36 +193,42 @@ test('isNoopSuggestion: 現在の行と同一（末尾空白は無視）なら n
   assert.ok(!isNoopSuggestion('const a = 1;', ['const a = 1;', 'const b = 2;']));
 });
 
-test('filterResolvableRootIds: 変更ファイル or outdated のスレッドだけ resolve を許可', () => {
-  const context = {
-    sameAsLastReview: false,
-    changedSinceLastReview: {
-      baseSha: 'prev',
-      files: [{ filename: 'src/a.ts', status: 'modified' }],
-      truncated: false,
-    },
+const threadsTouched = (touchedSinceLastReview: string[] | null) =>
+  ({
+    touchedSinceLastReview,
     threads: [
       { rootId: 1, path: 'src/a.ts', isOutdated: false },
       { rootId: 2, path: 'src/b.ts', isOutdated: false },
       { rootId: 3, path: 'src/b.ts', isOutdated: true },
     ],
-  } as Parameters<typeof filterResolvableRootIds>[1];
-  const { allowed, skipped } = filterResolvableRootIds([1, 2, 3, 4], context);
+  }) as Parameters<typeof filterResolvableRootIds>[1];
+
+test('filterResolvableRootIds: 前回から中身が変わったファイル or outdated のスレッドだけ resolve を許可', () => {
+  const { allowed, skipped } = filterResolvableRootIds([1, 2, 3, 4], threadsTouched(['src/a.ts']));
   assert.deepEqual(allowed, [1, 3]);
-  assert.deepEqual(
-    skipped.map((entry) => entry.rootId),
-    [2, 4],
-  );
+  assert.deepEqual(skipped, [
+    { rootId: 2, reason: 'file unchanged since last review (src/b.ts)' },
+    { rootId: 4, reason: 'thread not in collected context' },
+  ]);
 });
 
-test('filterResolvableRootIds: 差分不明なら許可、同一 commit ならスキップ、context なしなら素通し', () => {
-  const thread = { rootId: 1, path: 'src/a.ts', isOutdated: false };
-  const base = { threads: [thread], changedSinceLastReview: null };
-  const forcePush = { ...base, sameAsLastReview: false } as Parameters<typeof filterResolvableRootIds>[1];
-  assert.deepEqual(filterResolvableRootIds([1], forcePush).allowed, [1]);
-  const sameCommit = { ...base, sameAsLastReview: true } as Parameters<typeof filterResolvableRootIds>[1];
-  assert.deepEqual(filterResolvableRootIds([1], sameCommit).allowed, []);
-  assert.deepEqual(filterResolvableRootIds([1, 2], null).allowed, [1, 2]);
+test('filterResolvableRootIds: 変わったファイルが不明なら許可、1 つもなければ outdated だけ許可、context なしなら素通し', () => {
+  assert.deepEqual(filterResolvableRootIds([1, 2, 3], threadsTouched(null)).allowed, [1, 2, 3]);
+  assert.deepEqual(filterResolvableRootIds([1, 2, 3], threadsTouched([])).allowed, [3]);
+  assert.deepEqual(filterResolvableRootIds([1, 2, 5], null).allowed, [1, 2, 5]);
+});
+
+test('filterResolvableRootIds: 前回からの変更が何件あっても、変わっていないファイルのスレッドは resolve させない', () => {
+  const files = [
+    { filename: 'src/a.ts', status: 'modified', sha: 'a' },
+    { filename: 'src/b.ts', status: 'modified', sha: 'b' },
+  ];
+  const ahead = { status: 'ahead', commits: [] };
+  for (const count of [200, 201, 299, 300]) {
+    const docs = Array.from({ length: count }, (_, i) => ({ filename: `docs/${i}.md`, status: 'modified', sha: 'doc' }));
+    const touched = filesTouchedSince({ reviewed: { ...ahead, files }, since: { ...ahead, files: docs }, files });
+    assert.deepEqual(filterResolvableRootIds([1, 2, 3], threadsTouched(touched)).allowed, [3], `${count} 件`);
+  }
 });
 
 test('renderCommentBody: 絵文字付与と suggestion フェンス', () => {
@@ -385,6 +391,7 @@ test('finding マーカーは parseFindingMarker で roundtrip し、strip で�
 
 test('meta マーカーは extractLastReviewMeta で roundtrip する', () => {
   const sha = 'f'.repeat(40);
+  const base = 'b'.repeat(40);
   const diff = 'a'.repeat(64);
   const body = buildReviewBody({
     summary: 'サマリ',
@@ -393,6 +400,7 @@ test('meta マーカーは extractLastReviewMeta で roundtrip する', () => {
     language: 'ja',
     meta: {
       sha,
+      base,
       diff,
       instructions: 'default',
       model: 'sonnet',
@@ -403,6 +411,7 @@ test('meta マーカーは extractLastReviewMeta で roundtrip する', () => {
   const reviews = [{ author: { login: 'k35o-bot' }, state: 'COMMENTED', body }];
   assert.deepEqual(extractLastReviewMeta(reviews, 'k35o-bot[bot]'), {
     sha,
+    base,
     diff,
     state: 'COMMENTED',
     unthreadedFindings: 0,

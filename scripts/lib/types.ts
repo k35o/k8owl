@@ -79,12 +79,17 @@ export interface ChangedFileEntry {
   hasPatch: boolean;
 }
 
-export interface CompareInfo {
-  baseSha: string;
-  files: { filename: string; status: string; hasPatch?: boolean }[];
-  truncated: boolean;
-  /** Directory holding per-file interdiff patches since the last review. */
-  deltaDir?: string | null;
+/** What changed in the PR's own diff since the last review. */
+export interface ChangedSinceReview {
+  /** Holds the `<path>.diff` of every file below that has a patch. */
+  deltaDir: string;
+  /**
+   * Files the PR changed since then; their patch is the interdiff. null when
+   * the whole PR has to be read again.
+   */
+  changed: { filename: string; hasPatch: boolean }[] | null;
+  /** Files that are no longer in the PR's diff; their patch is the reviewed diff. */
+  left: { filename: string; hasPatch: boolean }[];
 }
 
 export interface LinkedIssue {
@@ -125,7 +130,10 @@ export interface ReviewContext {
   issueComments: ThreadComment[];
   lastReviewedSha: string | null;
   sameAsLastReview: boolean;
-  changedSinceLastReview: CompareInfo | null;
+  /** null without a last review to compare with, and when neither the commit nor the diff changed. */
+  changedSinceLastReview: ChangedSinceReview | null;
+  /** Files known to have changed since the last review, through the PR or its base; null when it could not be compared. */
+  touchedSinceLastReview: string[] | null;
   /** Files the last review could not read through that are still in the diff. */
   previouslyUnread?: string[];
   diffDir: string;
@@ -135,12 +143,15 @@ export interface ReviewContext {
   linkedIssues?: LinkedIssue[];
   commitMessages?: string[];
   digestUpdates?: DigestUpdate[];
+  baseSha?: string;
   diffFingerprint?: string;
 }
 
 /** What the newest k8owl review recorded in its meta marker. */
 export interface LastReviewMeta {
   sha: string;
+  /** The PR's base commit then: that review saw the diff `base...sha`. */
+  base: string | null;
   diff: string | null;
   state: string;
   /** 🔴/🟡 findings that review posted only in its body, so no thread tracks them. */

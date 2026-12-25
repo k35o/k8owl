@@ -23,7 +23,7 @@ import {
 } from './lib/approval.ts';
 import { requireEnv } from './lib/env.ts';
 import { ghJson, ghPaginate } from './lib/gh.ts';
-import { renderMetaMarker } from './lib/markers.ts';
+import { renderMetaMarker, type ReviewMeta } from './lib/markers.ts';
 import { MESSAGES } from './lib/messages.ts';
 import type { LastReviewMeta, ReviewConfig, ThreadSummary } from './lib/types.ts';
 
@@ -68,6 +68,7 @@ export function reevaluateApproval(facts: ReevaluationFacts): Reevaluation {
 interface PullRequest {
   user?: { login?: string };
   labels?: { name: string }[];
+  base: { sha: string };
   head: { sha: string };
 }
 
@@ -108,8 +109,9 @@ export function runReevaluation({
     notice('Not approving on re-evaluation: the PR head moved while checking.');
     return;
   }
-  const meta = {
+  const meta: ReviewMeta = {
     sha: pr.head.sha,
+    base: pr.base.sha,
     diff: fingerprint,
     instructions: config.instructions,
     model: config.model,

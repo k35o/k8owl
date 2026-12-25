@@ -34,7 +34,7 @@ import {
 } from './lib/markers.ts';
 import type {
   ChangedFileEntry,
-  CompareInfo,
+  ChangedSinceReview,
   DigestRange,
   DigestUpdate,
   LastReviewMeta,
@@ -52,7 +52,9 @@ const THREAD_LIMIT = 60;
 const REPLIES_PER_THREAD = 10;
 const REVIEW_LIMIT = 15;
 const ISSUE_COMMENT_LIMIT = 30;
-const COMPARE_FILE_LIMIT = 200;
+// The compare API returns no more files than this and does not say that it left any out.
+const COMPARE_FILE_CAP = 300;
+const RE_REVIEW_FILE_LIMIT = 200;
 const LINKED_ISSUE_LIMIT = 5;
 const LINKED_ISSUE_BODY_LIMIT = 1500;
 const COMMIT_MESSAGE_LIMIT = 20;
@@ -161,6 +163,10 @@ export function extractLastReviewMeta(reviews: any[], botName: string): LastRevi
     Number.isInteger(value) && (value as number) >= 0 ? (value as number) : null;
   const paths = (value: unknown): string[] | null =>
     Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : null;
+  // Commits are interpolated into a compare API path later; accept only
+  // something commit-shaped (review bodies are editable after the fact).
+  const commit = (value: unknown): string | null =>
+    typeof value === 'string' && /^[0-9a-f]{7,40}$/i.test(value) ? value : null;
   for (const review of [...reviews].reverse()) {
     if (!sameLogin(review.author?.login, botName)) continue;
     // buildReviewBody appends the marker last; the body's prefix is
@@ -169,11 +175,11 @@ export function extractLastReviewMeta(reviews: any[], botName: string): LastRevi
     if (!match) continue;
     try {
       const meta = JSON.parse(match[1]!);
-      // The SHA is interpolated into a compare API path later; accept only
-      // something commit-shaped (review bodies are editable after the fact).
-      if (typeof meta.sha === 'string' && /^[0-9a-f]{7,40}$/i.test(meta.sha)) {
+      const sha = commit(meta.sha);
+      if (sha) {
         return {
-          sha: meta.sha,
+          sha,
+          base: commit(meta.base),
           diff: typeof meta.diff === 'string' ? meta.diff : null,
           state: String(review.state ?? ''),
           unthreadedFindings: count(meta.unthreadedFindings),
@@ -191,18 +197,41 @@ export function extractLastReviewMeta(reviews: any[], botName: string): LastRevi
  * Where an incremental review starts from. A review that did not record which
  * files it left unread cannot be the start: the next prompt would present
  * those files as already reviewed.
+ *
+ * @param now the PR's head, with its diff and that diff's fingerprint, and the
+ *   head compared with the last reviewed commit
  */
 export function reviewBaseline(
   lastMeta: LastReviewMeta | null,
-  headSha: string,
-  diffPaths: Set<string>,
+  now: { sha: string; diff: string; files: DiffFile[]; since: Comparison | null },
 ): { lastReviewedSha: string | null; sameAsLastReview: boolean; previouslyUnread: string[] } {
   if (!lastMeta?.unread) return { lastReviewedSha: null, sameAsLastReview: false, previouslyUnread: [] };
+  const inPr = new Set(now.files.map((file) => file.filename));
+  const renamed = renamesByOldName(now.since);
   return {
     lastReviewedSha: lastMeta.sha,
-    sameAsLastReview: lastMeta.sha === headSha,
-    previouslyUnread: lastMeta.unread.filter((filePath) => diffPaths.has(filePath)),
+    // Moving the PR to another base changes its diff without a new commit.
+    sameAsLastReview: lastMeta.sha === now.sha && lastMeta.diff === now.diff,
+    previouslyUnread: lastMeta.unread
+      .map((filePath) => renamed.get(filePath)?.filename ?? filePath)
+      .filter((filePath) => inPr.has(filePath)),
   };
+}
+
+/** What k8owl reads of a REST file entry (`pulls/{n}/files`, `compare`). */
+interface DiffFile {
+  filename: string;
+  status: string;
+  previous_filename?: string;
+  patch?: string;
+  sha?: string;
+}
+
+/** What k8owl reads of a `repos/{repo}/compare/{a}...{b}` response. */
+interface Comparison {
+  status: string;
+  commits: { parents: unknown[] }[];
+  files: DiffFile[];
 }
 
 /**
@@ -213,9 +242,7 @@ export function reviewBaseline(
  *
  * @param files REST `pulls/{n}/files` entries
  */
-export function diffFingerprint(
-  files: { filename: string; status: string; previous_filename?: string; patch?: string; sha?: string }[],
-): string {
+export function diffFingerprint(files: DiffFile[]): string {
   const hash = createHash('sha256');
   for (const file of [...files].sort((a, b) => a.filename.localeCompare(b.filename))) {
     hash.update(`${file.status}\t${file.previous_filename ?? ''}\t${file.filename}\n`);
@@ -363,28 +390,113 @@ function writePatchFile(baseDir: string, filename: string, patch: string): boole
   }
 }
 
-function fetchChangedSince(
-  repo: string,
-  base: string | null,
-  head: string,
-  deltaDir: string,
-): CompareInfo | null {
-  if (!base || base === head) return null;
-  const compare = ghJson(['api', `repos/${repo}/compare/${base}...${head}`], {
-    allowFailure: true,
+// The API reports the deleted blob for a removed file.
+const blobOf = (file: DiffFile) => (file.status === 'removed' ? null : file.sha);
+
+const editsOf = (file: DiffFile): string[] => file.patch?.match(/^[+-].*$/gm) ?? [];
+
+const PR_DIFF_HEADING =
+  '# ここから下は、このファイルの PR の diff（base の変更と重なり、上の差分に出ない変更があるため）';
+
+const renamesByOldName = (since: Comparison | null): ReadonlyMap<string | undefined, DiffFile> =>
+  new Map(since?.files.map((file) => [file.previous_filename, file]));
+
+/**
+ * What changed in the PR's own diff since the last review, with the diff to
+ * read for each file written under `deltaDir`. Files are compared by their
+ * diff in the PR, so a merge from the base branch adds none to the list and a
+ * force push hides none from it.
+ *
+ * @param reviewed the diff the last review saw, as the compare API returns it
+ * @param reviewedDiff the fingerprint that review recorded
+ * @param since the head compared with the last reviewed commit
+ * @param files REST `pulls/{n}/files` entries of the head
+ */
+export function summarizeChangedSince({
+  reviewed,
+  reviewedDiff,
+  since,
+  files,
+  deltaDir,
+}: {
+  reviewed: Comparison | null;
+  reviewedDiff: string | null;
+  since: Comparison | null;
+  files: DiffFile[];
+  deltaDir: string;
+}): ChangedSinceReview {
+  const lastFiles = reviewed?.files ?? [];
+  const before = new Map(lastFiles.map((file) => [file.filename, file]));
+  const inPr = new Map(files.map((file) => [file.filename, file]));
+  const listed = new Map(since?.files.map((file) => [file.filename, file]));
+  const renamed = renamesByOldName(since);
+  // The comparison starts at the merge base, so it shows what the push changed
+  // only when the reviewed commit is an ancestor of the head.
+  const isAhead = since?.status === 'ahead' || since?.status === 'identical';
+  const hasNoMerge = isAhead && since.commits.every((commit) => commit.parents.length < 2);
+
+  const changed = files.filter((file) => {
+    // A hunk that only moved looks the same; without a merge, the PR moved it.
+    if (hasNoMerge && listed.has(file.filename)) return true;
+    const last = before.get(file.filename);
+    return !last || diffFingerprint([last]) !== diffFingerprint([file]);
   });
-  if (!compare?.files) return null;
-  fs.mkdirSync(deltaDir, { recursive: true });
-  return {
-    baseSha: base,
-    files: compare.files.slice(0, COMPARE_FILE_LIMIT).map((file: any) => ({
-      filename: file.filename,
-      status: file.status,
-      hasPatch: file.patch ? writePatchFile(deltaDir, file.filename, file.patch) : false,
-    })),
-    truncated: compare.files.length > COMPARE_FILE_LIMIT,
-    deltaDir,
+  // The compare API cuts a large diff short without saying so.
+  const isRebuilt = diffFingerprint(lastFiles) === reviewedDiff;
+  const isWhole = !isRebuilt || changed.length > RE_REVIEW_FILE_LIMIT;
+
+  const interdiff = (file: DiffFile): string | undefined => {
+    const edit = listed.get(file.filename);
+    const last = before.get(edit?.previous_filename ?? file.filename);
+    // For a file the push put back, only the PR's diff shows the lines it lost.
+    if (!isAhead || isWhole || !last || !edit?.patch || edit.status === 'added') return undefined;
+    const shown = new Set([...editsOf(last), ...editsOf(edit)]);
+    const isExplained = editsOf(file).every((line) => shown.has(line));
+    return isExplained ? edit.patch : `${edit.patch}\n${PR_DIFF_HEADING}\n${file.patch}`;
   };
+  const left = lastFiles.filter((file) => {
+    if (inPr.has(file.filename)) return false;
+    const now = renamed.get(file.filename) ?? listed.get(file.filename);
+    if (!now) return !isAhead || since.files.length >= COMPARE_FILE_CAP;
+    // The base may have taken in the same change, and the interdiff of a
+    // renamed file shows what became of it.
+    const current = inPr.get(now.filename);
+    return blobOf(now) !== blobOf(file) && !(current && interdiff(current));
+  });
+
+  const write = (filename: string, patch: string | undefined) => ({
+    filename,
+    hasPatch: patch ? writePatchFile(deltaDir, filename, patch) : false,
+  });
+  return {
+    deltaDir,
+    changed: isWhole ? null : changed.map((file) => write(file.filename, interdiff(file))),
+    left: left.map((file) => write(file.filename, file.patch)),
+  };
+}
+
+/**
+ * Files known to differ from the last reviewed commit, whether the PR or its
+ * base changed them. The comparison alone does not tell: after a force push it
+ * lists the whole PR, and it stops at 300 files.
+ *
+ * @returns null when the head could not be compared with that commit
+ */
+export function filesTouchedSince({
+  reviewed,
+  since,
+  files,
+}: {
+  reviewed: Comparison | null;
+  since: Comparison | null;
+  files: DiffFile[];
+}): string[] | null {
+  if (!since) return null;
+  const last = new Map(reviewed?.files.map((file) => [file.filename, blobOf(file)]));
+  const isKnown = (file: DiffFile) => last.has(file.filename);
+  const listed = since.files.length < COMPARE_FILE_CAP ? since.files : [...since.files, ...files.filter(isKnown)];
+  const touched = listed.filter((file) => !isKnown(file) || last.get(file.filename) !== blobOf(file));
+  return [...new Set(touched.map((file) => file.filename))];
 }
 
 function main(): void {
@@ -421,16 +533,32 @@ function main(): void {
     }),
   );
 
-  const { lastReviewedSha, sameAsLastReview, previouslyUnread } = reviewBaseline(
-    lastMeta,
-    headSha,
-    new Set(files.map((file) => file.filename)),
-  );
-  let changedSinceLastReview: CompareInfo | null = null;
-  if (lastReviewedSha && !sameAsLastReview) {
-    changedSinceLastReview = fetchChangedSince(repo, lastReviewedSha, headSha, path.join(outDir, 'delta'));
-    if (!changedSinceLastReview) {
-      warning('Could not compare against the last reviewed SHA (force push?); running a full review.');
+  const compare = (range: string): Comparison | null => {
+    const reply = ghJson(['api', `repos/${repo}/compare/${range}`], { allowFailure: true });
+    return reply?.files ? reply : null;
+  };
+  const baseSha: string = ghJson(['api', `repos/${repo}/pulls/${number}`]).base.sha;
+  const since = lastMeta && compare(`${lastMeta.sha}...${headSha}`);
+  const { lastReviewedSha, sameAsLastReview, previouslyUnread } = reviewBaseline(lastMeta, {
+    sha: headSha,
+    diff: fingerprint,
+    files,
+    since,
+  });
+  let changedSinceLastReview: ChangedSinceReview | null = null;
+  let touchedSinceLastReview: string[] | null = sameAsLastReview ? [] : null;
+  if (lastMeta && lastReviewedSha && !sameAsLastReview) {
+    const reviewed = lastMeta.base ? compare(`${lastMeta.base}...${lastReviewedSha}`) : null;
+    changedSinceLastReview = summarizeChangedSince({
+      reviewed,
+      reviewedDiff: lastMeta.diff,
+      since,
+      files,
+      deltaDir: path.join(outDir, 'delta'),
+    });
+    touchedSinceLastReview = filesTouchedSince({ reviewed, since, files });
+    if (!changedSinceLastReview.changed) {
+      warning('Could not narrow down what changed in the PR since the last review; running a full review.');
     }
   }
 
@@ -471,6 +599,7 @@ function main(): void {
     lastReviewedSha,
     sameAsLastReview,
     changedSinceLastReview,
+    touchedSinceLastReview,
     previouslyUnread,
     diffDir,
     changedFilesPath,
@@ -478,6 +607,7 @@ function main(): void {
     linkedIssues,
     commitMessages,
     digestUpdates,
+    baseSha,
     diffFingerprint: fingerprint,
   };
 

@@ -1,12 +1,18 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import { sameLogin } from '../scripts/lib/bot.ts';
 import {
   diffFingerprint,
   extractLastReviewMeta,
+  filesTouchedSince,
   findDigestUpdates,
   reviewBaseline,
+  summarizeChangedSince,
   summarizeCompare,
   summarizeThreads,
 } from '../scripts/collect-context.ts';
@@ -30,11 +36,12 @@ test('extractLastReviewMeta: サフィックスなし login の bot レビュー
     {
       author: { login: 'k35o-bot' },
       state: 'DISMISSED',
-      body: 'new <!-- k8owl:meta {"sha":"bbbbbbb","diff":"f00d","unthreadedFindings":1,"unread":["src/a.ts"]} -->',
+      body: 'new <!-- k8owl:meta {"sha":"bbbbbbb","base":"ccccccc","diff":"f00d","unthreadedFindings":1,"unread":["src/a.ts"]} -->',
     },
   ];
   assert.deepEqual(extractLastReviewMeta(reviews, BOT_NAME), {
     sha: 'bbbbbbb',
+    base: 'ccccccc',
     diff: 'f00d',
     state: 'DISMISSED',
     unthreadedFindings: 1,
@@ -52,11 +59,12 @@ test('extractLastReviewMeta: 記録していない項目や形の違う値は nu
     {
       author: { login: 'k35o-bot' },
       state: 'COMMENTED',
-      body: '<!-- k8owl:meta {"sha":"aaaaaaa","unthreadedFindings":"0","unread":-1} -->',
+      body: '<!-- k8owl:meta {"sha":"aaaaaaa","base":"../../evil","unthreadedFindings":"0","unread":-1} -->',
     },
   ];
   assert.deepEqual(extractLastReviewMeta(reviews, BOT_NAME), {
     sha: 'aaaaaaa',
+    base: null,
     diff: null,
     state: 'COMMENTED',
     unthreadedFindings: null,
@@ -77,25 +85,47 @@ test('extractLastReviewMeta: 読み残しを件数だけで記録したマーカ
 
 const lastMeta = {
   sha: 'aaaaaaa',
+  base: 'ccccccc',
   diff: 'f00d',
   state: 'COMMENTED',
   unthreadedFindings: 0,
   unread: ['src/types.ts', 'src/removed.ts'],
 };
 
+const now = {
+  sha: 'aaaaaaa',
+  diff: 'f00d',
+  files: [
+    { filename: 'src/types.ts', status: 'modified' },
+    { filename: 'src/a.ts', status: 'modified' },
+  ],
+  since: null,
+};
+
 test('reviewBaseline: 前回の読み残しのうち、今の diff にあるファイルだけを引き継ぐ', () => {
-  assert.deepEqual(reviewBaseline(lastMeta, 'aaaaaaa', new Set(['src/types.ts', 'src/a.ts'])), {
+  assert.deepEqual(reviewBaseline(lastMeta, now), {
     lastReviewedSha: 'aaaaaaa',
     sameAsLastReview: true,
     previouslyUnread: ['src/types.ts'],
   });
-  assert.equal(reviewBaseline(lastMeta, 'bbbbbbb', new Set()).sameAsLastReview, false);
+  assert.equal(reviewBaseline(lastMeta, { ...now, sha: 'bbbbbbb' }).sameAsLastReview, false);
+});
+
+test('reviewBaseline: 前回の読み残しは、rename されていれば新しい名前で引き継ぐ', () => {
+  const renamed = { filename: 'src/kinds.ts', status: 'renamed', previous_filename: 'src/types.ts' };
+  const since = { status: 'ahead', commits: [], files: [renamed] };
+  const { previouslyUnread } = reviewBaseline(lastMeta, { ...now, sha: 'bbbbbbb', files: [renamed], since });
+  assert.deepEqual(previouslyUnread, ['src/kinds.ts']);
+});
+
+test('reviewBaseline: commit が同じでも、base の付け替えで PR の差分が変わっていれば、前回と同じとはみなさない', () => {
+  assert.equal(reviewBaseline(lastMeta, { ...now, diff: 'beef' }).sameAsLastReview, false);
 });
 
 test('reviewBaseline: 何を読み残したか記録していないレビューは、差分レビューの起点にしない', () => {
   const full = { lastReviewedSha: null, sameAsLastReview: false, previouslyUnread: [] };
-  assert.deepEqual(reviewBaseline({ ...lastMeta, unread: null }, 'aaaaaaa', new Set(['src/types.ts'])), full);
-  assert.deepEqual(reviewBaseline(null, 'aaaaaaa', new Set(['src/types.ts'])), full);
+  assert.deepEqual(reviewBaseline({ ...lastMeta, unread: null }, now), full);
+  assert.deepEqual(reviewBaseline(null, now), full);
 });
 
 test('extractLastReviewMeta: commit 形式でない sha のマーカーは無視して古い正当なマーカーに戻る', () => {
@@ -395,4 +425,431 @@ test('summarizeCompare: 1,000 文字を超えるコミットメッセージは�
 
 test('summarizeCompare: compare API を読めなかったときは compare を null にする', () => {
   assert.deepEqual(summarizeCompare(RANGE, null), { ...RANGE, compare: null });
+});
+
+type DiffFile = Parameters<typeof diffFingerprint>[0][number];
+
+const diffFile = (filename: string, change: string, overrides: Partial<DiffFile> = {}): DiffFile => ({
+  filename,
+  status: 'modified',
+  sha: `blob of ${change}`,
+  patch: `@@ -1 +1 @@\n-base\n+${change}`,
+  ...overrides,
+});
+
+/** `before` から `after` への差分だけを持つ、compare API の 1 件。 */
+const pushed = (filename: string, before: string, after: string, overrides: Partial<DiffFile> = {}): DiffFile =>
+  diffFile(filename, after, { patch: `@@ -1 +1 @@\n-${before}\n+${after}`, ...overrides });
+
+const withoutPatch = (filename: string, sha: string): DiffFile => ({ filename, status: 'modified', sha });
+
+/** compare API の応答。`merged` は、比べた commit に base の取り込みがあるか。 */
+const comparison = (files: DiffFile[], { status = 'ahead', merged = false } = {}) => ({
+  status,
+  commits: [{ parents: merged ? [{}, {}] : [{}] }],
+  files,
+});
+
+/** 前回と今の PR の差分から、読ませるファイルと、そのために書き出した diff の中身を求める。 */
+const changedSince = ({
+  before,
+  now,
+  since,
+  reviewedDiff = diffFingerprint(before),
+}: {
+  before: DiffFile[];
+  now: DiffFile[];
+  since: ReturnType<typeof comparison> | null;
+  reviewedDiff?: string | null;
+}) => {
+  const deltaDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'k8owl-delta-')), 'delta');
+  const { changed, left } = summarizeChangedSince({
+    reviewed: comparison(before),
+    reviewedDiff,
+    since,
+    files: now,
+    deltaDir,
+  });
+  const contents = (files: { filename: string; hasPatch: boolean }[]) =>
+    Object.fromEntries(
+      files.map(({ filename, hasPatch }) => [
+        filename,
+        hasPatch ? fs.readFileSync(path.join(deltaDir, `${filename}.diff`), 'utf8') : null,
+      ]),
+    );
+  return { changed: changed && contents(changed), left: contents(left) };
+};
+
+test('summarizeChangedSince: PR の差分が前回と変わったファイルだけを、前回からの interdiff をつけて挙げる', () => {
+  const movedByBase = diffFile('src/b.ts', 'b');
+  const result = changedSince({
+    before: [diffFile('src/a.ts', 'a'), movedByBase],
+    now: [diffFile('src/a.ts', 'a2'), { ...movedByBase, sha: 'merged', patch: movedByBase.patch!.replace('-1 +1', '-9 +9') }],
+    since: comparison([diffFile('docs/guide.md', 'base'), pushed('src/a.ts', 'a', 'a2'), diffFile('src/b.ts', 'base')], {
+      merged: true,
+    }),
+  });
+  assert.deepEqual(result, { changed: { 'src/a.ts': '@@ -1 +1 @@\n-a\n+a2\n' }, left: {} });
+});
+
+test('summarizeChangedSince: base を取り込んでいない push で触ったファイルは、変更の位置だけが動いていても挙げる', () => {
+  const moved = diffFile('src/a.ts', 'a', { patch: '@@ -9 +9 @@\n-base\n+a' });
+  const result = changedSince({
+    before: [diffFile('src/a.ts', 'a')],
+    now: [moved],
+    since: comparison([diffFile('src/a.ts', 'since')]),
+  });
+  assert.deepEqual(result, { changed: { 'src/a.ts': '@@ -1 +1 @@\n-base\n+since\n' }, left: {} });
+});
+
+test('summarizeChangedSince: base の取り込みで PR の差分に新しく出た行が interdiff になければ、PR の diff も続けて読ませる', () => {
+  const merge = (now: string) =>
+    changedSince({
+      before: [diffFile('src/a.ts', 'a')],
+      now: [diffFile('src/a.ts', 'a2', { patch: now })],
+      since: comparison([pushed('src/a.ts', 'a', 'a2')], { merged: true }),
+    }).changed;
+  const interdiff = '@@ -1 +1 @@\n-a\n+a2\n';
+  assert.deepEqual(merge('@@ -1 +1 @@\n-base\n+a2'), { 'src/a.ts': interdiff });
+  assert.deepEqual(
+    merge('@@ -1,2 +1 @@\n-base\n-fixed on main\n+a2'),
+    {
+      'src/a.ts':
+        interdiff +
+        '# ここから下は、このファイルの PR の diff（base の変更と重なり、上の差分に出ない変更があるため）\n' +
+        '@@ -1,2 +1 @@\n-base\n-fixed on main\n+a2\n',
+    },
+    'base が足した行を、取り込みのときに落とした',
+  );
+});
+
+test('summarizeChangedSince: 前回のあとで PR に加わったファイルには、interdiff をつけない', () => {
+  const result = changedSince({
+    before: [diffFile('src/a.ts', 'a')],
+    now: [diffFile('src/a.ts', 'a'), diffFile('src/new.ts', 'new')],
+    since: comparison([diffFile('src/new.ts', 'since')]),
+  });
+  assert.deepEqual(result, { changed: { 'src/new.ts': null }, left: {} });
+});
+
+test('summarizeChangedSince: PR が変えていたファイルを消したら、消えた変更が PR の diff には出ないので、interdiff をつけて挙げる', () => {
+  const result = changedSince({
+    before: [diffFile('src/a.ts', 'check')],
+    now: [diffFile('src/a.ts', 'base', { status: 'removed', patch: '@@ -1 +0,0 @@\n-base' })],
+    since: comparison([diffFile('src/a.ts', 'check', { status: 'removed', patch: '@@ -1 +0,0 @@\n-check' })]),
+  });
+  assert.deepEqual(result, { changed: { 'src/a.ts': '@@ -1 +0,0 @@\n-check\n' }, left: {} });
+});
+
+test('summarizeChangedSince: PR が消していたファイルを戻したら、失われた行が PR の diff に出るので、interdiff をつけない', () => {
+  const result = changedSince({
+    before: [diffFile('src/a.ts', 'base', { status: 'removed' })],
+    now: [diffFile('src/a.ts', 'restored')],
+    since: comparison([diffFile('src/a.ts', 'restored', { status: 'added', patch: '@@ -0,0 +1 @@\n+restored' })]),
+  });
+  assert.deepEqual(result, { changed: { 'src/a.ts': null }, left: {} });
+});
+
+test('summarizeChangedSince: patch のないファイルは、blob が前回と変わったものだけを挙げる', () => {
+  const result = changedSince({
+    before: [withoutPatch('logo.png', 'old'), withoutPatch('icon.png', 'same')],
+    now: [withoutPatch('logo.png', 'new'), withoutPatch('icon.png', 'same')],
+    since: comparison([withoutPatch('logo.png', 'new')]),
+  });
+  assert.deepEqual(result, { changed: { 'logo.png': null }, left: {} });
+});
+
+test('summarizeChangedSince: PR から抜けたファイルを、前回の時点の diff をつけて挙げる', () => {
+  const test = diffFile('tests/a.test.ts', 'test', { status: 'added' });
+  const result = changedSince({
+    before: [diffFile('src/a.ts', 'a'), test],
+    now: [diffFile('src/a.ts', 'a')],
+    since: comparison([diffFile('tests/a.test.ts', 'since', { status: 'removed' })]),
+  });
+  assert.deepEqual(result, { changed: {}, left: { 'tests/a.test.ts': '@@ -1 +1 @@\n-base\n+test\n' } });
+});
+
+test('summarizeChangedSince: base に同じ変更が入って PR から抜けたファイルは、中身が前回のままなので挙げない', () => {
+  const result = changedSince({
+    before: [diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b')],
+    now: [diffFile('src/a.ts', 'a')],
+    since: comparison([diffFile('docs/guide.md', 'base')], { merged: true }),
+  });
+  assert.deepEqual(result, { changed: {}, left: {} });
+});
+
+test('summarizeChangedSince: force push の比較に、base が取り込んだものとして前回と同じ中身で出る抜けたファイルも挙げない', () => {
+  const removed = (sha: string) => diffFile('src/b.ts', 'b', { status: 'removed', sha });
+  const leftAfter = (before: DiffFile, inBase: DiffFile) =>
+    changedSince({
+      before: [diffFile('src/a.ts', 'a'), before],
+      now: [diffFile('src/a.ts', 'a')],
+      since: comparison([diffFile('src/a.ts', 'a'), inBase], { status: 'diverged' }),
+    }).left;
+  assert.deepEqual(leftAfter(diffFile('src/b.ts', 'b'), diffFile('src/b.ts', 'b')), {});
+  assert.deepEqual(leftAfter(removed('old'), removed('older')), {}, 'どちらも消しているとき');
+  assert.deepEqual(leftAfter(diffFile('src/b.ts', 'b'), diffFile('src/b.ts', 'b2')), { 'src/b.ts': '@@ -1 +1 @@\n-base\n+b\n' });
+  assert.deepEqual(leftAfter(diffFile('src/b.ts', 'b'), removed('blob of b')), { 'src/b.ts': '@@ -1 +1 @@\n-base\n+b\n' });
+});
+
+test('summarizeChangedSince: 比較が 300 件で切れたら、一覧にない抜けたファイルも、中身が変わったものとして挙げる', () => {
+  const push = (count: number) =>
+    changedSince({
+      before: [diffFile('src/gone.ts', 'gone')],
+      now: [],
+      since: comparison(Array.from({ length: count }, (_, i) => diffFile(`docs/${i}.md`, 'base')), { merged: true }),
+    }).left;
+  assert.deepEqual(push(299), {});
+  assert.deepEqual(push(300), { 'src/gone.ts': '@@ -1 +1 @@\n-base\n+gone\n' });
+});
+
+const renamed = (from: string, filename: string, change: string, overrides: Partial<DiffFile> = {}): DiffFile =>
+  diffFile(filename, change, { status: 'renamed', previous_filename: from, ...overrides });
+
+test('summarizeChangedSince: 前回のあとで rename したファイルは、新しい名前だけを、前回の名前からの interdiff をつけて挙げる', () => {
+  const push = {
+    before: [diffFile('src/old.ts', 'check')],
+    now: [renamed('src/old.ts', 'src/new.ts', 'base', { patch: undefined })],
+  };
+  assert.deepEqual(
+    changedSince({ ...push, since: comparison([renamed('src/old.ts', 'src/new.ts', 'base', { patch: '@@ -1 +1 @@\n-check\n+base' })]) }),
+    { changed: { 'src/new.ts': '@@ -1 +1 @@\n-check\n+base\n' }, left: {} },
+    '前回の変更を落としていて、PR の diff には出ない',
+  );
+});
+
+test('summarizeChangedSince: PR が変えていなかったファイルを rename したら、interdiff ではなく PR の diff を読ませる', () => {
+  const now = [renamed('src/other.ts', 'src/a.ts', 'other')];
+  const since = comparison(now);
+  assert.deepEqual(changedSince({ before: [], now, since }), { changed: { 'src/a.ts': null }, left: {} });
+  assert.deepEqual(
+    changedSince({ before: [diffFile('src/a.ts', 'a', { status: 'removed' })], now, since }),
+    { changed: { 'src/a.ts': null }, left: {} },
+    '前回は消していた名前に rename したとき',
+  );
+});
+
+test('summarizeChangedSince: rename を取り消して PR から抜けたファイルも、前回の時点の diff をつけて挙げる', () => {
+  const result = changedSince({
+    before: [diffFile('src/a.ts', 'a'), renamed('src/old.ts', 'src/new.ts', 'edit')],
+    now: [diffFile('src/a.ts', 'a')],
+    since: comparison([renamed('src/new.ts', 'src/old.ts', 'base')]),
+  });
+  assert.deepEqual(result, { changed: {}, left: { 'src/new.ts': '@@ -1 +1 @@\n-base\n+edit\n' } });
+});
+
+test('summarizeChangedSince: force push で rename したファイルは、中身が前回と違えば、前回の名前も抜けたファイルとして挙げる', () => {
+  const push = (now: DiffFile) =>
+    changedSince({ before: [diffFile('src/old.ts', 'check')], now: [now], since: comparison([now], { status: 'diverged' }) });
+  assert.deepEqual(push(renamed('src/old.ts', 'src/new.ts', 'check')), { changed: { 'src/new.ts': null }, left: {} });
+  assert.deepEqual(push(renamed('src/old.ts', 'src/new.ts', 'base', { patch: undefined })), {
+    changed: { 'src/new.ts': null },
+    left: { 'src/old.ts': '@@ -1 +1 @@\n-base\n+check\n' },
+  });
+});
+
+test('summarizeChangedSince: force push で消えた変更は比較に出ないので、interdiff をつけず、抜けたファイルも挙げる', () => {
+  const before = [diffFile('src/a.ts', 'a2'), diffFile('src/b.ts', 'b'), diffFile('src/gone.ts', 'gone')];
+  const now = [diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b')];
+  const expected = { changed: { 'src/a.ts': null }, left: { 'src/gone.ts': '@@ -1 +1 @@\n-base\n+gone\n' } };
+  assert.deepEqual(changedSince({ before, now, since: comparison([], { status: 'behind' }) }), expected);
+  assert.deepEqual(changedSince({ before, now, since: comparison(now, { status: 'diverged' }) }), expected, '比較に PR の全ファイルが出るとき');
+});
+
+test('summarizeChangedSince: commit が同じで base だけを付け替えた PR は、差分が変わったファイルだけを挙げる', () => {
+  const result = changedSince({
+    before: [diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b'), diffFile('src/lower.ts', 'lower')],
+    now: [diffFile('src/a.ts', 'a and lower'), diffFile('src/b.ts', 'b')],
+    since: comparison([], { status: 'identical' }),
+  });
+  assert.deepEqual(result, { changed: { 'src/a.ts': null }, left: {} });
+});
+
+test('summarizeChangedSince: 前回との比較に失敗しても、PR の差分どうしで変わったファイルを挙げる', () => {
+  const result = changedSince({
+    before: [diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b'), diffFile('src/gone.ts', 'gone')],
+    now: [diffFile('src/a.ts', 'a2'), diffFile('src/b.ts', 'b')],
+    since: null,
+  });
+  assert.deepEqual(result, { changed: { 'src/a.ts': null }, left: { 'src/gone.ts': '@@ -1 +1 @@\n-base\n+gone\n' } });
+});
+
+test('summarizeChangedSince: 前回のレビューが見た差分を取り直せなければ PR 全体を読ませ、わかる範囲で抜けたファイルを挙げる', () => {
+  const before = Array.from({ length: 301 }, (_, i) => diffFile(`src/${i}.ts`, `${i}`));
+  const now = [diffFile('src/0.ts', 'edited'), ...before.slice(2)];
+  const since = comparison(['src/0.ts', 'src/1.ts'].map((name) => diffFile(name, 'since')));
+  assert.deepEqual(
+    changedSince({ before: before.slice(0, 300), reviewedDiff: diffFingerprint(before), now, since }),
+    { changed: null, left: { 'src/1.ts': '@@ -1 +1 @@\n-base\n+1\n' } },
+    'compare API が 300 件で切ったとき',
+  );
+  assert.deepEqual(
+    summarizeChangedSince({ reviewed: null, reviewedDiff: diffFingerprint(before), since, files: now, deltaDir: os.tmpdir() }),
+    { deltaDir: os.tmpdir(), changed: null, left: [] },
+    'compare API を読めなかったとき',
+  );
+});
+
+test('summarizeChangedSince: 変わったファイルが 200 件を超えたら PR 全体を読ませ、抜けたファイルと、interdiff を読まない rename の前の名前を挙げる', () => {
+  const push = (count: number) => {
+    const now = [
+      renamed('src/old.ts', 'src/new.ts', 'base'),
+      ...Array.from({ length: count - 1 }, (_, i) => diffFile(`src/${i}.ts`, 'new')),
+    ];
+    const { changed, left } = changedSince({
+      before: [diffFile('src/gone.ts', 'gone'), diffFile('src/old.ts', 'check')],
+      now,
+      since: comparison([diffFile('src/gone.ts', 'base'), ...now]),
+    });
+    return { changed: changed && Object.keys(changed).length, left: Object.keys(left) };
+  };
+  assert.deepEqual(push(200), { changed: 200, left: ['src/gone.ts'] });
+  assert.deepEqual(push(201), { changed: null, left: ['src/gone.ts', 'src/old.ts'] });
+});
+
+test('filesTouchedSince: PR の差分が変わらなくても、base の取り込みで中身が変わったファイルを挙げる', () => {
+  const since = comparison([diffFile('docs/guide.md', 'base'), diffFile('src/a.ts', 'base')], { merged: true });
+  const files = [diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b')];
+  assert.deepEqual(filesTouchedSince({ reviewed: comparison(files), since, files }), ['docs/guide.md', 'src/a.ts']);
+});
+
+test('filesTouchedSince: force push で積み直した PR は比較に全部のファイルが出るので、中身が前回と同じものを除く', () => {
+  const files = [diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b2'), diffFile('src/new.ts', 'new')];
+  const reviewed = comparison([diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b')]);
+  const since = comparison(files, { status: 'diverged' });
+  assert.deepEqual(filesTouchedSince({ reviewed, since, files }), ['src/b.ts', 'src/new.ts']);
+});
+
+test('filesTouchedSince: 消したファイルも、中身が変わったものとして挙げる', () => {
+  const reviewed = comparison([diffFile('src/a.ts', 'a')]);
+  const since = comparison([diffFile('src/a.ts', 'a', { status: 'removed' })]);
+  assert.deepEqual(filesTouchedSince({ reviewed, since, files: [] }), ['src/a.ts'], 'API は、消したファイルにも元の blob を返す');
+});
+
+test('filesTouchedSince: 比較が 300 件で切れたら、一覧にない PR のファイルは blob で見分け、前回の差分にもなければ挙げない', () => {
+  const docs = Array.from({ length: 300 }, (_, i) => diffFile(`docs/${i}.md`, 'base'));
+  const touched = filesTouchedSince({
+    reviewed: comparison([diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b')]),
+    since: comparison(docs, { merged: true }),
+    files: [diffFile('src/a.ts', 'a2'), diffFile('src/b.ts', 'b'), diffFile('src/unknown.ts', 'c')],
+  });
+  assert.deepEqual(touched?.slice(300), ['src/a.ts']);
+});
+
+test('filesTouchedSince: compare API を読めなかったときは null にする', () => {
+  assert.equal(filesTouchedSince({ reviewed: null, since: null, files: [diffFile('src/a.ts', 'a')] }), null);
+});
+
+/** 前回のレビューが `before` を見た PR で collect-context.ts を動かす。`gh` は用意した応答だけを返す。 */
+const collect = ({
+  before,
+  files,
+  headSha,
+  meta = {},
+  compare = {},
+  env = {},
+}: {
+  before: DiffFile[];
+  files: DiffFile[];
+  headSha: string;
+  meta?: Record<string, unknown>;
+  compare?: Record<string, object>;
+  env?: Record<string, string>;
+}) => {
+  const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'k8owl-collect-'));
+  const marker = JSON.stringify({ sha: SHA_A, base: SHA_C, diff: diffFingerprint(before), unread: [], ...meta });
+  const connection = (nodes: unknown[]) => ({ nodes, pageInfo: { hasNextPage: false } });
+  const pullRequest = {
+    reviews: connection([{ author: { login: 'k35o-bot' }, state: 'COMMENTED', body: `<!-- k8owl:meta ${marker} -->` }]),
+    reviewThreads: connection([]),
+    comments: connection([]),
+    closingIssuesReferences: connection([]),
+    commits: connection([]),
+  };
+  const replies = {
+    graphql: { data: { repository: { pullRequest } } },
+    'repos/k35o/example/pulls/7': { base: { sha: SHA_D } },
+    'repos/k35o/example/pulls/7/files?per_page=100&page=1': files,
+    ...Object.fromEntries(Object.entries(compare).map(([range, reply]) => [`repos/k35o/example/compare/${range}`, reply])),
+  };
+  fs.writeFileSync(path.join(outDir, 'replies.json'), JSON.stringify(replies));
+  fs.writeFileSync(
+    path.join(outDir, 'gh'),
+    `#!${process.execPath}
+const reply = require(process.env.GH_REPLIES)[process.argv[3]];
+if (!reply) throw new Error('unexpected gh call: ' + process.argv.slice(2).join(' '));
+process.stdout.write(JSON.stringify(reply));
+`,
+    { mode: 0o755 },
+  );
+  const run = spawnSync(process.execPath, [new URL('../scripts/collect-context.ts', import.meta.url).pathname], {
+    encoding: 'utf8',
+    env: {
+      PATH: `${outDir}${path.delimiter}${process.env.PATH ?? ''}`,
+      GH_REPLIES: path.join(outDir, 'replies.json'),
+      REPO: 'k35o/example',
+      PR_NUMBER: '7',
+      BOT_NAME,
+      HEAD_SHA: headSha,
+      OUT_DIR: outDir,
+      GITHUB_OUTPUT: path.join(outDir, 'output'),
+      ...env,
+    },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return { outDir, context: JSON.parse(fs.readFileSync(path.join(outDir, 'context.json'), 'utf8')) };
+};
+
+test('collect-context: 前回のレビューが見た差分を、記録した base との比較で取り直し、今の PR の差分と比べる', () => {
+  const before = [diffFile('src/a.ts', 'a'), diffFile('tests/a.test.ts', 'test')];
+  const { context, outDir } = collect({
+    before,
+    files: [diffFile('src/a.ts', 'a2')],
+    headSha: SHA_B,
+    compare: {
+      [`${SHA_C}...${SHA_A}`]: comparison(before, { status: 'diverged' }),
+      [`${SHA_A}...${SHA_B}`]: comparison([
+        diffFile('src/a.ts', 'since'),
+        diffFile('tests/a.test.ts', 'since', { status: 'removed' }),
+      ]),
+    },
+  });
+  assert.equal(context.lastReviewedSha, SHA_A);
+  assert.equal(context.baseSha, SHA_D, '次の再レビューのために、今の base を残す');
+  assert.deepEqual(context.changedSinceLastReview, {
+    deltaDir: path.join(outDir, 'delta'),
+    changed: [{ filename: 'src/a.ts', hasPatch: true }],
+    left: [{ filename: 'tests/a.test.ts', hasPatch: true }],
+  });
+  assert.deepEqual(context.touchedSinceLastReview, ['src/a.ts', 'tests/a.test.ts']);
+});
+
+test('collect-context: base を記録していないマーカーからは PR 全体を読ませ、変わっていないファイルのスレッドは閉じさせない', () => {
+  const { context, outDir } = collect({
+    before: [diffFile('src/a.ts', 'a'), diffFile('src/b.ts', 'b')],
+    files: [diffFile('src/a.ts', 'a2'), diffFile('src/b.ts', 'b')],
+    headSha: SHA_B,
+    meta: { base: undefined },
+    compare: { [`${SHA_A}...${SHA_B}`]: comparison([diffFile('src/a.ts', 'since')]) },
+  });
+  assert.deepEqual(context.changedSinceLastReview, { deltaDir: path.join(outDir, 'delta'), changed: null, left: [] });
+  assert.deepEqual(context.touchedSinceLastReview, ['src/a.ts']);
+});
+
+test('collect-context: compare API の応答に files がなければ、比べられなかったものとして PR 全体を読ませる', () => {
+  const { context } = collect({
+    before: [diffFile('src/a.ts', 'a')],
+    files: [diffFile('src/a.ts', 'a2')],
+    headSha: SHA_B,
+    compare: { [`${SHA_C}...${SHA_A}`]: { status: 'ahead' }, [`${SHA_A}...${SHA_B}`]: { status: 'ahead' } },
+  });
+  assert.equal(context.changedSinceLastReview.changed, null);
+  assert.equal(context.touchedSinceLastReview, null);
+});
+
+test('collect-context: commit も差分も前回と同じなら、どのファイルも変わっていないと記録する', () => {
+  const files = [diffFile('src/a.ts', 'a')];
+  const { context } = collect({ before: files, files, headSha: SHA_A, env: { ON_DEMAND: 'true' } });
+  assert.equal(context.sameAsLastReview, true);
+  assert.deepEqual(context.touchedSinceLastReview, []);
 });

@@ -9,7 +9,8 @@ import type { ConversationPromptParams } from '../scripts/build-conversation-pro
 import { buildReviewPrompt } from '../scripts/build-review-prompt.ts';
 import type { BuildReviewPromptParams } from '../scripts/build-review-prompt.ts';
 import { resolveConfig } from '../scripts/lib/config.ts';
-import type { DigestUpdate, ReviewConfig, ReviewContext } from '../scripts/lib/types.ts';
+import { requiredReads } from '../scripts/lib/read-log.ts';
+import type { ChangedFileEntry, ChangedSinceReview, DigestUpdate, ReviewConfig, ReviewContext } from '../scripts/lib/types.ts';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 
@@ -34,6 +35,15 @@ const buildReview = (overrides: Partial<BuildReviewPromptParams> = {}): string =
     ...overrides,
   });
 
+const changedFile = (filename: string, overrides: Partial<ChangedFileEntry> = {}): ChangedFileEntry => ({
+  filename,
+  status: 'modified',
+  additions: 3,
+  deletions: 1,
+  hasPatch: true,
+  ...overrides,
+});
+
 const diffContext = (overrides: Partial<ReviewContext> = {}): ReviewContext => ({
   botName: 'k35o-bot[bot]',
   threads: [],
@@ -43,20 +53,53 @@ const diffContext = (overrides: Partial<ReviewContext> = {}): ReviewContext => (
   lastReviewedSha: null,
   sameAsLastReview: false,
   changedSinceLastReview: null,
+  touchedSinceLastReview: null,
   diffDir: '/tmp/k8owl/diff',
   changedFilesPath: '/tmp/k8owl/changed-files.txt',
-  changedFiles: [{ filename: 'src/a.ts', status: 'modified', additions: 3, deletions: 1, hasPatch: true }],
+  changedFiles: [changedFile('src/a.ts')],
   ...overrides,
 });
 
-const changedSincePrev456: Partial<ReviewContext> = {
-  lastReviewedSha: 'prev456',
-  changedSinceLastReview: {
-    baseSha: 'prev456',
-    files: [{ filename: 'src/a.ts', status: 'modified', hasPatch: true }],
-    truncated: false,
-    deltaDir: '/tmp/k8owl/delta',
-  },
+const rereview = (since: Partial<ChangedSinceReview>, overrides: Partial<ReviewContext> = {}): ReviewContext =>
+  diffContext({
+    lastReviewedSha: 'prev456',
+    changedSinceLastReview: { deltaDir: '/tmp/k8owl/delta', changed: [], left: [], ...since },
+    ...overrides,
+  });
+
+const sectionOf = (prompt: string, heading: string): string =>
+  prompt.split(`\n## ${heading}\n`)[1]?.split('\n---\n')[0] ?? '';
+
+const NO_DIFF = '（diff ファイルなし）';
+
+/** プロンプトの文面だけを頼りに、`Read` で読むことになる diff を集める。diff ファイルがないと書かれたファイルは、そのまま返す。 */
+const diffsToRead = (prompt: string): string[] => {
+  const template = (text = ''): string => /`(\S+)\/<path>\.diff`/.exec(text)?.[1] ?? '(場所の指定なし)';
+  const scope = sectionOf(prompt, '今回のレビュー範囲').split('\n\n');
+  const listed = scope.flatMap((block, index) =>
+    [...block.matchAll(/^- (.+)$/gm)].map(([, item = '']) =>
+      item.endsWith(NO_DIFF) ? item : `${template(scope[index + 1])}/${item}.diff`,
+    ),
+  );
+  const isWhole = scope.join().includes('PR 全体をフルレビューしてください');
+  if (!isWhole && (listed.length > 0 || scope.join().includes('今回読む必要のある diff はありません'))) return listed;
+  const all = sectionOf(prompt, '変更ファイルとファイル別 diff');
+  const ignored = sectionOf(prompt, 'レビュー対象外のファイル');
+  const files = [...all.matchAll(/^- (`[^`]+`) \(.*\)$/gm)]
+    .filter(([, filePath]) => !ignored.includes(`- ${filePath}`))
+    .map(([, filePath = '']) => `${template(all)}/${filePath.replaceAll('`', '')}.diff`);
+  return [...files, ...listed];
+};
+
+/** プロンプトが読ませる diff と、k8owl が読んだかを確かめる diff が、どちらも `expected` であることを確かめる。 */
+const assertReads = (context: ReviewContext, expected: string[]): void => {
+  const config = baseConfig({ ignore: ['pnpm-lock.yaml'] });
+  assert.deepEqual(diffsToRead(buildReview({ context, config })).sort(), [...expected].sort(), 'プロンプト');
+  assert.deepEqual(
+    requiredReads(context, config.ignore).map((read) => read.diffs[0]).sort(),
+    expected.filter((entry) => !entry.endsWith(NO_DIFF)).sort(),
+    'requiredReads',
+  );
 };
 
 const everyInstruction = Object.keys(
@@ -111,7 +154,15 @@ test('レビュープロンプト: PR description は untrusted フェンスに�
 
 test('レビュープロンプト: インクリメンタル範囲と既存会話が context から展開される', () => {
   const context = {
-    botName: 'k35o-bot[bot]',
+    ...rereview(
+      {
+        changed: [
+          { filename: 'src/a.ts', hasPatch: true },
+          { filename: 'assets/logo.png', hasPatch: false },
+        ],
+      },
+      { changedFiles: [changedFile('src/a.ts'), changedFile('assets/logo.png', { hasPatch: false })] },
+    ),
     threads: [
       {
         rootId: 101,
@@ -135,25 +186,14 @@ test('レビュープロンプト: インクリメンタル範囲と既存会話
         comments: [{ author: 'k35o-bot[bot]', isBot: true, body: '修正済みの指摘' }],
       },
     ],
-    droppedThreads: 0,
     reviews: [{ author: 'k35o-bot[bot]', isBot: true, state: 'COMMENTED', body: '前回のサマリ' }],
     issueComments: [{ author: 'k8o', isBot: false, body: 'まだ WIP の部分があります' }],
-    lastReviewedSha: 'prev456',
-    changedSinceLastReview: {
-      baseSha: 'prev456',
-      files: [
-        { filename: 'src/a.ts', status: 'modified', hasPatch: true },
-        { filename: 'assets/logo.png', status: 'modified', hasPatch: false },
-      ],
-      truncated: false,
-      deltaDir: '/tmp/k8owl/delta',
-    },
   } as ReviewContext;
   const prompt = buildReview({ context });
   assert.ok(prompt.includes('## 今回のレビュー範囲'));
   assert.ok(prompt.includes('prev456'));
-  assert.ok(prompt.includes('src/a.ts (modified)'));
-  assert.ok(prompt.includes('assets/logo.png (modified)（差分ファイルなし）'));
+  assert.ok(prompt.includes('- src/a.ts\n'));
+  assert.ok(prompt.includes('- assets/logo.png（diff ファイルなし）\n'));
   assert.ok(prompt.includes('/tmp/k8owl/delta/<path>.diff'));
   assert.ok(prompt.includes('rootId=101'));
   assert.ok(prompt.includes('これは意図的です'));
@@ -164,7 +204,7 @@ test('レビュープロンプト: インクリメンタル範囲と既存会話
 test('レビュープロンプト: どの段でも、diff はファイル別の .diff を Read で最後の行まで読ませ、gh pr diff には触れない', () => {
   const stages: Record<string, Partial<BuildReviewPromptParams>> = {
     '1 回目': { context: diffContext() },
-    再レビュー: { context: diffContext(changedSincePrev456) },
+    再レビュー: { context: rereview({ changed: [{ filename: 'src/a.ts', hasPatch: true }] }) },
     続きのパス: { context: diffContext({ previouslyUnread: ['src/a.ts'] }), firstPass: { summary: '', comments: [] } },
   };
   for (const [stage, overrides] of Object.entries(stages)) {
@@ -183,16 +223,150 @@ test('レビュープロンプト: どの段でも、diff はファイル別の 
 });
 
 test('レビュープロンプト: 前回からの変更ファイルは、interdiff を Read で最後の行まで読ませる', () => {
-  const prompt = buildReview({ context: diffContext(changedSincePrev456) });
-  assert.ok(prompt.includes('（interdiff）は `/tmp/k8owl/delta/<path>.diff` にあります。`Read` で最後の行まで読んでください。'));
+  const prompt = buildReview({ context: rereview({ changed: [{ filename: 'src/a.ts', hasPatch: true }] }) });
+  assert.ok(prompt.includes('interdiff は `/tmp/k8owl/delta/<path>.diff` にあります。`Read` で最後の行まで読んでください。'));
 });
 
-test('レビュープロンプト: 読み残したファイルは、続きのパスでも次のレビューでも、interdiff ではなく PR の diff を読ませる', () => {
-  const context = diffContext({ ...changedSincePrev456, previouslyUnread: ['src/b.ts'] });
-  const instruction =
-    '- src/b.ts\n\n前回から変わっていなくても、今回は `/tmp/k8owl/diff/<path>.diff` を `Read` で最後の行まで読んでください。';
-  assert.ok(buildReview({ context }).includes(instruction));
-  assert.ok(buildReview({ context, firstPass: { summary: '', comments: [] } }).includes(instruction));
+test('レビュープロンプト: 初回のレビューでは、ignore 以外のファイルをすべて読ませる', () => {
+  const changedFiles = [changedFile('src/a.ts'), changedFile('src/b.ts'), changedFile('pnpm-lock.yaml')];
+  assertReads(diffContext({ changedFiles }), ['/tmp/k8owl/diff/src/a.ts.diff', '/tmp/k8owl/diff/src/b.ts.diff']);
+});
+
+test('レビュープロンプト: 前回から変わっていても、ignore のファイルは読ませない', () => {
+  const context = rereview(
+    {
+      changed: [
+        { filename: 'pnpm-lock.yaml', hasPatch: true },
+        { filename: 'src/a.ts', hasPatch: true },
+      ],
+    },
+    { changedFiles: [changedFile('pnpm-lock.yaml'), changedFile('src/a.ts'), changedFile('src/b.ts')] },
+  );
+  assertReads(context, ['/tmp/k8owl/delta/src/a.ts.diff']);
+});
+
+test('レビュープロンプト: 前回から変わったファイルに interdiff がなければ、PR の diff を読ませる', () => {
+  const context = rereview(
+    {
+      changed: [
+        { filename: 'src/a.ts', hasPatch: true },
+        { filename: 'src/b.ts', hasPatch: false },
+      ],
+    },
+    { changedFiles: [changedFile('src/a.ts'), changedFile('src/b.ts'), changedFile('src/c.ts')] },
+  );
+  assertReads(context, ['/tmp/k8owl/delta/src/a.ts.diff', '/tmp/k8owl/diff/src/b.ts.diff']);
+});
+
+test('レビュープロンプト: 前回から変わったファイルは、PR の diff がなくても、interdiff を読ませるか、diff がないと伝える', () => {
+  const context = rereview(
+    {
+      changed: [
+        { filename: 'assets/logo.png', hasPatch: false },
+        { filename: 'data/large.json', hasPatch: true },
+      ],
+    },
+    {
+      changedFiles: [
+        changedFile('assets/logo.png', { hasPatch: false }),
+        changedFile('data/large.json', { hasPatch: false }),
+      ],
+    },
+  );
+  assertReads(context, [`assets/logo.png${NO_DIFF}`, '/tmp/k8owl/delta/data/large.json.diff']);
+});
+
+test('レビュープロンプト: 前回のあとで PR から抜けたファイルは、前回の時点の diff を読ませ、今の diff に行がなくても指摘できると伝える', () => {
+  const context = rereview({
+    left: [
+      { filename: 'tests/a.test.ts', hasPatch: true },
+      { filename: 'assets/old.png', hasPatch: false },
+      { filename: 'pnpm-lock.yaml', hasPatch: true },
+    ],
+  });
+  assertReads(context, ['/tmp/k8owl/delta/tests/a.test.ts.diff', `assets/old.png${NO_DIFF}`]);
+  assert.ok(buildReview({ context }).includes('なければ `path` にそのファイル、`line` に 1 を入れて指摘してください'));
+});
+
+test('レビュープロンプト: 前回から変わったファイルがなければ、空の一覧を出さず、読む必要のある diff がないと伝える', () => {
+  const context = rereview({});
+  const scope = sectionOf(buildReview({ context }), '今回のレビュー範囲');
+  assert.ok(scope.includes('それ以降、前回読み終えたレビュー対象のファイルの diff は変わっていません'));
+  assert.ok(!scope.includes('interdiff'));
+  assertReads(context, []);
+});
+
+test('レビュープロンプト: 前回から変わったファイルがなくても、前回の読み残しは読ませる', () => {
+  const context = rereview({}, { changedFiles: [changedFile('src/a.ts'), changedFile('src/b.ts')], previouslyUnread: ['src/b.ts'] });
+  assertReads(context, ['/tmp/k8owl/diff/src/b.ts.diff']);
+  assert.ok(!buildReview({ context }).includes('読む必要のある diff はありません'));
+});
+
+test('レビュープロンプト: PR 全体を読み直すときは、前回の読み残しだけでなく、PR のファイルをすべてと、抜けたファイルを読ませる', () => {
+  const context = rereview(
+    { changed: null, left: [{ filename: 'tests/a.test.ts', hasPatch: true }] },
+    { changedFiles: [changedFile('src/a.ts'), changedFile('src/b.ts')], previouslyUnread: ['src/b.ts', 'tests/a.test.ts'] },
+  );
+  assertReads(context, [
+    '/tmp/k8owl/diff/src/a.ts.diff',
+    '/tmp/k8owl/diff/src/b.ts.diff',
+    '/tmp/k8owl/delta/tests/a.test.ts.diff',
+  ]);
+  assert.ok(buildReview({ context }).includes('PR 全体をフルレビューしてください'));
+  assert.deepEqual(
+    diffsToRead(buildReview({ context, firstPass: { summary: '', comments: [] } })),
+    ['/tmp/k8owl/diff/src/b.ts.diff', '/tmp/k8owl/delta/tests/a.test.ts.diff'],
+    '続きのパスでは、直前のレビューの読み残しだけ',
+  );
+});
+
+test('レビュープロンプト: 前回の読み残しは、前回から変わっていても interdiff を読ませない', () => {
+  const context = rereview(
+    {
+      changed: [
+        { filename: 'src/a.ts', hasPatch: true },
+        { filename: 'src/b.ts', hasPatch: true },
+      ],
+    },
+    { changedFiles: [changedFile('src/a.ts'), changedFile('src/b.ts')], previouslyUnread: ['src/b.ts'] },
+  );
+  assertReads(context, ['/tmp/k8owl/delta/src/a.ts.diff', '/tmp/k8owl/diff/src/b.ts.diff']);
+});
+
+test('レビュープロンプト: 前回の読み残しのうち、画像は diff がないと伝え、ignore のファイルは挙げない', () => {
+  const context = rereview(
+    {},
+    {
+      changedFiles: [changedFile('assets/logo.png', { hasPatch: false }), changedFile('pnpm-lock.yaml'), changedFile('src/a.ts')],
+      previouslyUnread: ['assets/logo.png', 'pnpm-lock.yaml', 'src/a.ts'],
+    },
+  );
+  assertReads(context, [`assets/logo.png${NO_DIFF}`, '/tmp/k8owl/diff/src/a.ts.diff']);
+});
+
+test('レビュープロンプト: 再レビューの続きのパスは、直前のレビューの読み残しだけを、それぞれの場所で読ませる', () => {
+  const context = rereview(
+    {
+      changed: [
+        { filename: 'src/a.ts', hasPatch: true },
+        { filename: 'src/b.ts', hasPatch: true },
+        { filename: 'data/large.json', hasPatch: true },
+      ],
+      left: [
+        { filename: 'tests/a.test.ts', hasPatch: true },
+        { filename: 'tests/b.test.ts', hasPatch: true },
+      ],
+    },
+    {
+      changedFiles: [changedFile('src/a.ts'), changedFile('src/b.ts'), changedFile('data/large.json', { hasPatch: false })],
+      previouslyUnread: ['src/b.ts', 'data/large.json', 'tests/b.test.ts'],
+    },
+  );
+  assert.deepEqual(diffsToRead(buildReview({ context, firstPass: { summary: '', comments: [] } })).sort(), [
+    '/tmp/k8owl/delta/data/large.json.diff',
+    '/tmp/k8owl/delta/tests/b.test.ts.diff',
+    '/tmp/k8owl/diff/src/b.ts.diff',
+  ]);
 });
 
 test('レビュープロンプト: ファイルが多くてもターン数が足りるように、Read をまとめて呼ばせる', () => {
@@ -278,71 +452,40 @@ test('レビュープロンプト: 規約 (CLAUDE.md) はフェンス付きで�
 });
 
 test('レビュープロンプト: 前回読み切れなかったファイルは、commit が同じでも今回読むファイルとして渡す', () => {
-  const context = {
-    botName: 'k35o-bot',
-    threads: [],
-    droppedThreads: 0,
-    reviews: [],
-    issueComments: [],
+  const context = diffContext({
+    changedFiles: [changedFile('scripts/lib/types.ts'), changedFile('README.md')],
     lastReviewedSha: 'abc123',
     sameAsLastReview: true,
-    changedSinceLastReview: null,
     previouslyUnread: ['scripts/lib/types.ts', 'README.md'],
-  } as Partial<ReviewContext> as ReviewContext;
+  });
   const prompt = buildReview({ context });
   assert.ok(prompt.includes('前回のレビューで読み切れなかったファイル'));
   assert.ok(prompt.includes('- scripts/lib/types.ts\n- README.md'));
 });
 
 test('レビュープロンプト: 前回からの差分だけを読む再レビューでも、前回の読み残しは全体を読ませる', () => {
-  const context = {
-    botName: 'k35o-bot',
-    threads: [],
-    droppedThreads: 0,
-    reviews: [],
-    issueComments: [],
-    lastReviewedSha: 'prev456',
-    sameAsLastReview: false,
-    changedSinceLastReview: {
-      baseSha: 'prev456',
-      files: [{ filename: 'src/a.ts', status: 'modified', hasPatch: true }],
-      truncated: false,
-    },
-    previouslyUnread: ['src/b.ts'],
-  } as Partial<ReviewContext> as ReviewContext;
+  const context = rereview(
+    { changed: [{ filename: 'src/a.ts', hasPatch: true }] },
+    { changedFiles: [changedFile('src/a.ts'), changedFile('src/b.ts')], previouslyUnread: ['src/b.ts'] },
+  );
   const prompt = buildReview({ context });
-  assert.ok(prompt.includes('src/a.ts (modified)'));
-  assert.ok(prompt.includes('- src/b.ts'));
+  assert.ok(prompt.includes('- src/a.ts\n'));
+  assert.ok(prompt.includes('- src/b.ts\n'));
   assert.ok(prompt.includes('前回から変わっていない部分への新規指摘の制限は、これらのファイルには当てはまりません'));
 });
 
 test('レビュープロンプト: 前回の読み残しがなければ、その節を出さない', () => {
-  const context = {
-    botName: 'k35o-bot',
-    threads: [],
-    droppedThreads: 0,
-    reviews: [],
-    issueComments: [],
-    lastReviewedSha: 'abc123',
-    sameAsLastReview: true,
-    changedSinceLastReview: null,
-    previouslyUnread: [],
-  } as Partial<ReviewContext> as ReviewContext;
+  const context = diffContext({ lastReviewedSha: 'abc123', sameAsLastReview: true, previouslyUnread: [] });
   assert.ok(!buildReview({ context }).includes('前回のレビューで読み切れなかったファイル'));
 });
 
 test('レビュープロンプト: 続きのパスは、直前のレビューの読み残しと、その summary と指摘を渡す', () => {
-  const context = {
-    botName: 'k35o-bot',
-    threads: [],
-    droppedThreads: 0,
-    reviews: [],
-    issueComments: [],
+  const context = diffContext({
+    changedFiles: [changedFile('src/a.ts'), changedFile('src/b.ts')],
     lastReviewedSha: 'abc123',
     sameAsLastReview: true,
-    changedSinceLastReview: null,
     previouslyUnread: ['src/b.ts'],
-  } as Partial<ReviewContext> as ReviewContext;
+  });
   const prompt = buildReview({
     context,
     onDemand: true,
@@ -352,7 +495,8 @@ test('レビュープロンプト: 続きのパスは、直前のレビューの
     },
   });
   assert.ok(prompt.includes('直前のレビューが diff を最後まで読まなかったファイルを読みます'));
-  assert.ok(prompt.includes('前回のレビューで読み切れなかったファイル（前回は読んでいません）:\n\n- src/b.ts'));
+  assert.ok(prompt.includes('前回のレビューで読み切れなかったファイルがあります（前回は読んでいません）'));
+  assert.deepEqual(diffsToRead(prompt), ['/tmp/k8owl/diff/src/b.ts.diff']);
   assert.ok(prompt.includes('\n\n### 指摘（1 件）\n\n- warning `src/a.ts:10` — a の指摘\n'));
   assert.ok(!prompt.includes('詳しい説明'));
   assert.ok(!prompt.includes('読めていません。</k8owl-first-pass>'));
@@ -370,17 +514,9 @@ test('レビュープロンプト: 1 回目のレビューには、直前のレ�
   assert.ok(!buildReview().includes('直前のレビュー'));
 });
 
-test('レビュープロンプト: 同一 commit の再レビューは force push と誤案内しない', () => {
-  const context = {
-    botName: 'k35o-bot',
-    threads: [],
-    droppedThreads: 0,
-    reviews: [],
-    issueComments: [],
-    lastReviewedSha: 'abc123',
-    sameAsLastReview: true,
-    changedSinceLastReview: null,
-  } as Partial<ReviewContext> as ReviewContext;
+test('レビュープロンプト: 同一 commit の再レビューは、読む必要のある diff がないと伝え、force push と誤案内しない', () => {
+  const context = diffContext({ lastReviewedSha: 'abc123', sameAsLastReview: true });
+  assertReads(context, []);
   const prompt = buildReview({ context });
   assert.ok(prompt.includes('前回のレビュー時点から変わっていません'));
   assert.ok(!prompt.includes('force push'));

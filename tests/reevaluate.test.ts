@@ -23,7 +23,7 @@ const thread = (overrides: Partial<ThreadSummary> = {}): ThreadSummary => ({
 const facts = (overrides: Partial<ReevaluationFacts> = {}): ReevaluationFacts => ({
   approve: true,
   ownerAuthored: true,
-  lastReview: { sha: 'aaaaaaa', diff: 'f00d', state: 'COMMENTED', unthreadedFindings: 0, unread: [] },
+  lastReview: { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'COMMENTED', unthreadedFindings: 0, unread: [] },
   fingerprint: 'f00d',
   threads: [thread()],
   changedLines: 120,
@@ -47,7 +47,7 @@ test('reevaluateApproval: 未解決のスレッドや判定待ちのスレッド
 });
 
 test('reevaluateApproval: 前回のレビューで本文にだけ出した 🔴/🟡 や読み残しがあれば承認しない', () => {
-  const lastReview = { sha: 'aaaaaaa', diff: 'f00d', state: 'COMMENTED' };
+  const lastReview = { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'COMMENTED' };
   assert.deepEqual(
     reevaluateApproval(facts({ lastReview: { ...lastReview, unthreadedFindings: 1, unread: ['src/b.ts'] } })),
     { approve: false, reason: 'held: findings, unread' },
@@ -71,14 +71,14 @@ test('reevaluateApproval: 前回のレビューがない、条件を記録して
   assert.equal(
     reevaluateApproval(
       facts({
-        lastReview: { sha: 'aaaaaaa', diff: 'f00d', state: 'COMMENTED', unthreadedFindings: null, unread: [] },
+        lastReview: { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'COMMENTED', unthreadedFindings: null, unread: [] },
       }),
     ).approve,
     false,
   );
   assert.deepEqual(
     reevaluateApproval(
-      facts({ lastReview: { sha: 'aaaaaaa', diff: 'f00d', state: 'APPROVED', unthreadedFindings: 0, unread: [] } }),
+      facts({ lastReview: { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'APPROVED', unthreadedFindings: 0, unread: [] } }),
     ),
     { approve: false, reason: 'already approved' },
   );
