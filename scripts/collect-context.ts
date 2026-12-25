@@ -230,7 +230,7 @@ interface DiffFile {
 /** What k8owl reads of a `repos/{repo}/compare/{a}...{b}` response. */
 interface Comparison {
   status: string;
-  commits: { parents: unknown[] }[];
+  merge_base_commit: { sha: string };
   files: DiffFile[];
 }
 
@@ -403,26 +403,29 @@ const renamesByOldName = (since: Comparison | null): ReadonlyMap<string | undefi
 
 /**
  * What changed in the PR's own diff since the last review, with the diff to
- * read for each file written under `deltaDir`. Files are compared by their
- * diff in the PR, so a merge from the base branch adds none to the list and a
- * force push hides none from it.
+ * read for each file written under `deltaDir`. Unless the push only added
+ * commits, files are compared by their diff in the PR, so a merge from the base
+ * branch adds none to the list and a force push hides none from it.
  *
  * @param reviewed the diff the last review saw, as the compare API returns it
  * @param reviewedDiff the fingerprint that review recorded
  * @param since the head compared with the last reviewed commit
  * @param files REST `pulls/{n}/files` entries of the head
+ * @param forkPoint the merge base of the head and the PR's base, null when unknown
  */
 export function summarizeChangedSince({
   reviewed,
   reviewedDiff,
   since,
   files,
+  forkPoint,
   deltaDir,
 }: {
   reviewed: Comparison | null;
   reviewedDiff: string | null;
   since: Comparison | null;
   files: DiffFile[];
+  forkPoint: string | null;
   deltaDir: string;
 }): ChangedSinceReview {
   const lastFiles = reviewed?.files ?? [];
@@ -433,29 +436,32 @@ export function summarizeChangedSince({
   // The comparison starts at the merge base, so it shows what the push changed
   // only when the reviewed commit is an ancestor of the head.
   const isAhead = since?.status === 'ahead' || since?.status === 'identical';
-  const hasNoMerge = isAhead && since.commits.every((commit) => commit.parents.length < 2);
+  // While the PR forks from the same commit, its diff changes only in the files the push touched.
+  const isOnTop = isAhead && since.files.length < COMPARE_FILE_CAP && reviewed?.merge_base_commit.sha === forkPoint;
 
   const changed = files.filter((file) => {
-    // A hunk that only moved looks the same; without a merge, the PR moved it.
-    if (hasNoMerge && listed.has(file.filename)) return true;
+    if (isOnTop) return listed.has(file.filename) || renamed.has(file.filename);
     const last = before.get(file.filename);
     return !last || diffFingerprint([last]) !== diffFingerprint([file]);
   });
   // The compare API cuts a large diff short without saying so.
   const isRebuilt = diffFingerprint(lastFiles) === reviewedDiff;
-  const isWhole = !isRebuilt || changed.length > RE_REVIEW_FILE_LIMIT;
+  const isWhole = !(isOnTop || isRebuilt) || changed.length > RE_REVIEW_FILE_LIMIT;
 
   const interdiff = (file: DiffFile): string | undefined => {
     const edit = listed.get(file.filename);
     const last = before.get(edit?.previous_filename ?? file.filename);
     // For a file the push put back, only the PR's diff shows the lines it lost.
-    if (!isAhead || isWhole || !last || !edit?.patch || edit.status === 'added') return undefined;
+    if (!isAhead || isWhole || !edit?.patch || edit.status === 'added') return undefined;
+    if (isOnTop) return edit.patch;
+    if (!last) return undefined;
     const shown = new Set([...editsOf(last), ...editsOf(edit)]);
     const isExplained = editsOf(file).every((line) => shown.has(line));
     return isExplained ? edit.patch : `${edit.patch}\n${PR_DIFF_HEADING}\n${file.patch}`;
   };
-  const left = lastFiles.filter((file) => {
+  const left = (isOnTop ? since.files : lastFiles).filter((file) => {
     if (inPr.has(file.filename)) return false;
+    if (isOnTop) return true;
     const now = renamed.get(file.filename) ?? listed.get(file.filename);
     if (!now) return !isAhead || since.files.length >= COMPARE_FILE_CAP;
     // The base may have taken in the same change, and the interdiff of a
@@ -472,6 +478,7 @@ export function summarizeChangedSince({
     deltaDir,
     changed: isWhole ? null : changed.map((file) => write(file.filename, interdiff(file))),
     left: left.map((file) => write(file.filename, file.patch)),
+    leftPatch: isOnTop ? 'interdiff' : 'reviewed',
   };
 }
 
@@ -554,6 +561,7 @@ function main(): void {
       reviewedDiff: lastMeta.diff,
       since,
       files,
+      forkPoint: compare(`${baseSha}...${headSha}`)?.merge_base_commit.sha ?? null,
       deltaDir: path.join(outDir, 'delta'),
     });
     touchedSinceLastReview = filesTouchedSince({ reviewed, since, files });

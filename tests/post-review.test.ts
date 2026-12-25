@@ -223,7 +223,7 @@ test('filterResolvableRootIds: 前回からの変更が何件あっても、変�
     { filename: 'src/a.ts', status: 'modified', sha: 'a' },
     { filename: 'src/b.ts', status: 'modified', sha: 'b' },
   ];
-  const ahead = { status: 'ahead', commits: [] };
+  const ahead = { status: 'ahead', merge_base_commit: { sha: 'aaaaaaa' } };
   for (const count of [200, 201, 299, 300]) {
     const docs = Array.from({ length: count }, (_, i) => ({ filename: `docs/${i}.md`, status: 'modified', sha: 'doc' }));
     const touched = filesTouchedSince({ reviewed: { ...ahead, files }, since: { ...ahead, files: docs }, files });

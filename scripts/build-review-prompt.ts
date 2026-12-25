@@ -286,6 +286,8 @@ function conversationSection(context: ReviewContext | null): string | null {
 function readingLists(files: FileToReview[], context: ReviewContext): string[] {
   const reviewed = `commit \`${context.lastReviewedSha}\``;
   const deltaPath = `\`${context.changedSinceLastReview?.deltaDir}/<path>.diff\``;
+  const isLeftInterdiff = context.changedSinceLastReview?.leftPatch === 'interdiff';
+  const leftDiff = isLeftInterdiff ? 'からの差分（interdiff）が' : 'の時点の PR の diff が';
   const lists: Record<FileToReview['kind'], { heading: string; howToRead: string }> = {
     interdiff: {
       heading: `${reviewed} からの差分（interdiff）を読むファイル:`,
@@ -296,9 +298,9 @@ function readingLists(files: FileToReview[], context: ReviewContext): string[] {
       howToRead: `diff は \`${context.diffDir}/<path>.diff\` にあります。\`Read\` で最後の行まで読んでください。`,
     },
     left: {
-      heading: `PR から抜けたファイル（${reviewed} の時点では、この名前で PR の diff にありました）:`,
+      heading: `PR から抜けたファイル（${reviewed} のあとで変わり、今の PR の diff にはこの名前で出ません）:`,
       howToRead:
-        `その時点の diff が ${deltaPath} にあります。\`Read\` で最後の行まで読み、` +
+        `${reviewed} ${leftDiff} ${deltaPath} にあります。\`Read\` で最後の行まで読み、` +
         '必要なテストや検査、修正まで消えていないかを確かめてください。' +
         '見つけた問題は、今の diff に関係する行があればその行に付け、' +
         'なければ `path` にそのファイル、`line` に 1 を入れて指摘してください（レビュー本文に載ります）。',

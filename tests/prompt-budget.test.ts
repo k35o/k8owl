@@ -196,6 +196,7 @@ test('再レビューで読ませるファイルが上限の 200 件あり、ど
           deltaDir: '/home/runner/work/_temp/k8owl/delta',
           changed: changedFiles.map(({ filename }) => ({ filename, hasPatch: false })),
           left: [],
+          leftPatch: 'interdiff',
         },
       }),
     }),

@@ -88,8 +88,10 @@ export interface ChangedSinceReview {
    * the whole PR has to be read again.
    */
   changed: { filename: string; hasPatch: boolean }[] | null;
-  /** Files that are no longer in the PR's diff; their patch is the reviewed diff. */
+  /** Files that changed since then and are not in the PR's diff under that name. */
   left: { filename: string; hasPatch: boolean }[];
+  /** What the patches of `left` show: the change since the last review, or the diff it saw. */
+  leftPatch: 'interdiff' | 'reviewed';
 }
 
 export interface LinkedIssue {
