@@ -121,7 +121,7 @@ jobs:
       # Only a review-thread reply can save a learning (a commit to the
       # k8owl/learnings branch), so only that event gets contents: write.
       - id: app-token
-        uses: actions/create-github-app-token@v3.4.0
+        uses: actions/create-github-app-token@v3.5.0
         with:
           client-id: ${{ secrets.K35O_BOT_CLIENT_ID }}
           private-key: ${{ secrets.K35O_BOT_PRIVATE_KEY }}
@@ -307,7 +307,7 @@ jobs:
 
       - id: claude-review
         if: steps.gate.outputs.mode == 'review' && steps.review-prompt.outputs.skip == 'false'
-        uses: anthropics/claude-code-action@v1.0.290
+        uses: anthropics/claude-code-action@v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app-token.outputs.token }}
@@ -357,7 +357,7 @@ jobs:
       - id: claude-continue
         if: steps.gate.outputs.mode == 'review' && steps.continue-prompt.outputs.skip == 'false'
         continue-on-error: true
-        uses: anthropics/claude-code-action@v1.0.290
+        uses: anthropics/claude-code-action@v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app-token.outputs.token }}
@@ -397,7 +397,7 @@ jobs:
       - id: claude-verify
         if: steps.gate.outputs.mode == 'review' && steps.gate.outputs.deep == 'true' && steps.verify-prompt.outputs.skip == 'false'
         continue-on-error: true
-        uses: anthropics/claude-code-action@v1.0.290
+        uses: anthropics/claude-code-action@v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app-token.outputs.token }}
@@ -448,7 +448,7 @@ jobs:
 
       - id: claude-convo
         if: steps.gate.outputs.mode == 'convo' && steps.convo-prompt.outputs.skip == 'false'
-        uses: anthropics/claude-code-action@v1.0.290
+        uses: anthropics/claude-code-action@v1.0.298
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           github_token: ${{ steps.app-token.outputs.token }}
