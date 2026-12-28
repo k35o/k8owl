@@ -42,6 +42,20 @@
         }
       }
     },
+    "update_risks": {
+      "type": "array",
+      "description": "Renovate の PR でだけ出す。破壊的な変更と大きめの変更。なければ空の配列",
+      "items": {
+        "type": "object",
+        "required": ["kind", "dependency", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "kind": { "type": "string", "enum": ["breaking", "large"] },
+          "dependency": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
     "resolved_comment_ids": {
       "type": "array",
       "items": { "type": "integer" }

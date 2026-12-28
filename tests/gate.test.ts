@@ -51,9 +51,17 @@ test('opened は review になる', () => {
   assert.equal(result.pr.headSha, 'abc123');
 });
 
-test('PR の作者を渡す（Renovate の PR かどうかをプロンプトで見分けるため）', () => {
-  const result = decide(prEvent('opened', { user: { login: 'renovate[bot]' } }), { ...OPTIONS, allowBots: ['renovate'] }, DEPS);
+test('PR の作者とブランチを渡す（Renovate の PR かどうかをプロンプトで見分けるため）', () => {
+  const result = decide(
+    prEvent('opened', {
+      user: { login: 'renovate[bot]' },
+      head: { sha: 'abc123', ref: 'renovate/vite-8.x', repo: { full_name: REPO } },
+    }),
+    { ...OPTIONS, allowBots: ['renovate'] },
+    DEPS,
+  );
   assert.equal(result.mode === 'review' && result.pr.author, 'renovate[bot]');
+  assert.equal(result.mode === 'review' && result.pr.headRef, 'renovate/vite-8.x');
   const unknown = decide(prEvent('opened'), OPTIONS, DEPS);
   assert.equal(unknown.mode === 'review' && unknown.pr.author, '');
 });

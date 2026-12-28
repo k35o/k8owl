@@ -36,7 +36,7 @@ test('extractLastReviewMeta: サフィックスなし login の bot レビュー
     {
       author: { login: 'k35o-bot' },
       state: 'DISMISSED',
-      body: 'new <!-- k8owl:meta {"sha":"bbbbbbb","base":"ccccccc","diff":"f00d","unthreadedFindings":1,"unread":["src/a.ts"]} -->',
+      body: 'new <!-- k8owl:meta {"sha":"bbbbbbb","base":"ccccccc","diff":"f00d","unthreadedFindings":1,"unread":["src/a.ts"],"updateRisks":2} -->',
     },
   ];
   assert.deepEqual(extractLastReviewMeta(reviews, BOT_NAME), {
@@ -46,6 +46,7 @@ test('extractLastReviewMeta: サフィックスなし login の bot レビュー
     state: 'DISMISSED',
     unthreadedFindings: 1,
     unread: ['src/a.ts'],
+    updateRisks: 2,
   });
   assert.equal(extractLastReviewMeta([], BOT_NAME), null);
   assert.equal(
@@ -69,6 +70,7 @@ test('extractLastReviewMeta: 記録していない項目や形の違う値は nu
     state: 'COMMENTED',
     unthreadedFindings: null,
     unread: null,
+    updateRisks: null,
   });
 });
 
@@ -90,6 +92,7 @@ const lastMeta = {
   state: 'COMMENTED',
   unthreadedFindings: 0,
   unread: ['src/types.ts', 'src/removed.ts'],
+  updateRisks: null,
 };
 
 const now = {

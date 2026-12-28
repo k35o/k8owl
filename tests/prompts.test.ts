@@ -210,7 +210,7 @@ test('レビュープロンプト: どの段でも、diff はファイル別の 
   for (const [stage, overrides] of Object.entries(stages)) {
     const prompt = buildReview({
       config: baseConfig({ instructions: everyInstruction }),
-      prAuthor: 'renovate[bot]',
+      renovatePr: true,
       ...overrides,
     });
     assert.ok(prompt.includes('`<path>.diff` を `Read` で最後の行まで読む'), `${stage}: 読み方がない`);
@@ -631,12 +631,8 @@ test('会話プロンプト: 修正を確かめたときに加えて、直さな
 });
 
 test('レビュープロンプト: Renovate の PR にだけ、リリースノートを要約する指示が入る', () => {
-  for (const prAuthor of ['renovate[bot]', 'renovate']) {
-    assert.ok(buildReview({ prAuthor }).includes('# Renovate の PR'), prAuthor);
-  }
-  for (const prAuthor of ['k35o', 'k8o-bot[bot]', '']) {
-    assert.ok(!buildReview({ prAuthor }).includes('# Renovate の PR'), prAuthor || '(empty)');
-  }
+  assert.ok(buildReview({ renovatePr: true }).includes('# Renovate の PR'));
+  assert.ok(!buildReview({ renovatePr: false }).includes('# Renovate の PR'));
 });
 
 const digestContext = (compare: DigestUpdate['compare']): ReviewContext =>
@@ -669,7 +665,7 @@ const K8OWL_COMMITS = [
 
 test('レビュープロンプト: Renovate の digest 更新では、upstream のコミットの件名と本文をデータとして渡す', () => {
   const prompt = buildReview({
-    prAuthor: 'renovate[bot]',
+    renovatePr: true,
     context: digestContext({ status: 'ahead', totalCommits: 2, commits: K8OWL_COMMITS }),
   });
 
@@ -687,7 +683,7 @@ test('レビュープロンプト: Renovate の digest 更新では、upstream �
 
 test('レビュープロンプト: Renovate 以外の PR には upstream のコミットを入れない', () => {
   const prompt = buildReview({
-    prAuthor: 'k35o',
+    renovatePr: false,
     context: digestContext({ status: 'ahead', totalCommits: 2, commits: K8OWL_COMMITS }),
   });
 
@@ -696,7 +692,7 @@ test('レビュープロンプト: Renovate 以外の PR には upstream のコ�
 
 test('レビュープロンプト: コミットメッセージの閉じタグ偽装は無害化される', () => {
   const prompt = buildReview({
-    prAuthor: 'renovate[bot]',
+    renovatePr: true,
     context: digestContext({
       status: 'ahead',
       totalCommits: 1,
@@ -710,7 +706,7 @@ test('レビュープロンプト: コミットメッセージの閉じタグ偽
 
 test('レビュープロンプト: 範囲の一部だけを載せた digest 更新は、載せた件数を書く', () => {
   const prompt = buildReview({
-    prAuthor: 'renovate[bot]',
+    renovatePr: true,
     context: digestContext({ status: 'ahead', totalCommits: 40, commits: K8OWL_COMMITS }),
   });
 
@@ -719,7 +715,7 @@ test('レビュープロンプト: 範囲の一部だけを載せた digest 更�
 
 test('レビュープロンプト: 更新前の commit が履歴にない digest 更新は、履歴が書き換えられた可能性を書く', () => {
   const prompt = buildReview({
-    prAuthor: 'renovate[bot]',
+    renovatePr: true,
     context: digestContext({ status: 'diverged', totalCommits: 2, commits: K8OWL_COMMITS }),
   });
 
@@ -727,7 +723,7 @@ test('レビュープロンプト: 更新前の commit が履歴にない digest
 });
 
 test('レビュープロンプト: コミットを取得できなかった digest 更新は、取得できなかったと書く', () => {
-  const prompt = buildReview({ prAuthor: 'renovate[bot]', context: digestContext(null) });
+  const prompt = buildReview({ renovatePr: true, context: digestContext(null) });
 
   assert.ok(prompt.includes('### `k35o/k8owl` `1ccd45e` → `c00c40f`\n\ncompare API で取得できませんでした'));
 });

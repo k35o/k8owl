@@ -15,12 +15,16 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-import { addStepSummary, notice, warning } from './lib/actions.ts';
+import { addStepSummary, notice, setOutputs, warning } from './lib/actions.ts';
 import {
+  AUTO_MERGE_LINES_LIMIT,
+  type AutoMergeHold,
   CHANGED_LINES_LIMIT,
   countChangedLines,
   countOpenBlockingThreads,
+  countOpenOtherThreads,
   decideApproval,
+  decideAutoMerge,
   isOwnerAuthored,
   LARGE_LABEL,
   needsResolutionCheck,
@@ -50,6 +54,13 @@ import {
   requiredReads,
   unreadFromLog,
 } from './lib/read-log.ts';
+import {
+  isRenovatePr,
+  MAJOR_LABEL,
+  onlyRenovateCommits,
+  parseUpdateRisks,
+  type PullRequestCommit,
+} from './lib/renovate.ts';
 import { replyToThread, resolveThreadsByRootIds, unresolveThread } from './lib/threads.ts';
 import { applyVerifyVerdicts, REFUTED_REASON, type VerifyVerdict } from './lib/verify.ts';
 import { requireEnv } from './lib/env.ts';
@@ -61,6 +72,7 @@ import type {
   Severity,
   ThreadSummary,
   UnreadEntry,
+  UpdateRisk,
 } from './lib/types.ts';
 
 const CONFIDENCE_THRESHOLD = 80;
@@ -244,6 +256,47 @@ function applyResolutionChecks(
   return applied;
 }
 
+export interface AutoMergeOutcome {
+  merge: boolean;
+  holds: AutoMergeHold[];
+  risks: UpdateRisk[];
+}
+
+function autoMergeLines({ merge, holds, risks }: AutoMergeOutcome, language: Language): string[] {
+  const text = MESSAGES[language];
+  if (merge) return [`> ${text.autoMerge}`];
+  const lines = holds.flatMap((hold): string[] => {
+    switch (hold.kind) {
+      case 'threads':
+        return [text.autoMergeHeldByThreads(hold.count)];
+      case 'size':
+        return [text.autoMergeHeldBySize(hold.lines, AUTO_MERGE_LINES_LIMIT)];
+      case 'unread':
+        return [text.heldByUnread];
+      case 'major':
+        return [text.autoMergeHeldByMajor];
+      case 'risks':
+        return risks.map((risk) => {
+          const reason = risk.reason.replaceAll('\n', ' ');
+          return risk.kind === 'breaking'
+            ? text.breakingUpdate(risk.dependency, reason)
+            : text.largeUpdate(risk.dependency, reason);
+        });
+      case 'unassessed':
+        return [text.autoMergeHeldByUnassessed];
+      case 'edited':
+        return [text.autoMergeHeldByEdited];
+      case 'findings':
+        return [];
+      default: {
+        const unexpected: never = hold;
+        throw new Error(`Unknown hold: ${JSON.stringify(unexpected)}`);
+      }
+    }
+  });
+  return lines.length > 0 ? [`> ${text.autoMergeHeldHeading}`, ...lines.map((line) => `> - ${line}`)] : [];
+}
+
 /**
  * @param inline findings posted as inline comments, counted in the leading
  *   tally line
@@ -258,6 +311,7 @@ export function buildReviewBody({
   demoted,
   reductions = [],
   holds = [],
+  autoMerge = null,
   unread = [],
   language,
   meta,
@@ -267,6 +321,8 @@ export function buildReviewBody({
   demoted: { comment: ReviewFinding; reason: string }[];
   reductions?: string[];
   holds?: HoldReason[];
+  /** null for a PR that is not from Renovate. */
+  autoMerge?: AutoMergeOutcome | null;
   unread?: UnreadEntry[];
   language: Language;
   meta: Record<string, MetaValue>;
@@ -304,6 +360,8 @@ export function buildReviewBody({
   if (heldLines.length > 0) {
     body += `\n\n> ${text.heldHeading}\n${heldLines.map((line) => `> - ${line}`).join('\n')}`;
   }
+  const mergeLines = autoMerge ? autoMergeLines(autoMerge, language) : [];
+  if (mergeLines.length > 0) body += `\n\n${mergeLines.join('\n')}`;
   if (unread.length > 0) {
     const items = unread.map(({ path: filePath, reason }) =>
       `- \`${filePath}\`${reason ? ` — ${reason.replaceAll('\n', ' ')}` : ''}`,
@@ -393,12 +451,16 @@ function toFileLines(files: PullRequestFile[]): Map<string, PatchLines | null> {
 function fetchPullRequest(
   repo: string,
   prNumber: string,
-): { author: string | undefined; labels: string[] } {
-  const pr = ghJson<{ user?: { login?: string }; labels?: { name: string }[] }>([
+): { author: string | undefined; headRef: string; labels: string[] } {
+  const pr = ghJson<{ user?: { login?: string }; head: { ref: string }; labels?: { name: string }[] }>([
     'api',
     `repos/${repo}/pulls/${prNumber}`,
   ]);
-  return { author: pr.user?.login, labels: (pr.labels ?? []).map((label) => label.name) };
+  return {
+    author: pr.user?.login,
+    headRef: pr.head.ref,
+    labels: (pr.labels ?? []).map((label) => label.name),
+  };
 }
 
 function postReview(repo: string, prNumber: string, payload: unknown): any {
@@ -501,19 +563,44 @@ function main(): void {
     }),
   );
   const changedLines = countChangedLines(files, config.ignore);
+  const blockingFindings = countBlockingFindings(inline, demoted);
+  const openBlockingThreads = countOpenBlockingThreads(
+    context?.threads ?? [],
+    allowed,
+    resolutionChecks.filter((check) => check.accept).map((check) => check.rootId),
+  );
   const { event, holds } = decideApproval({
     approve: config.approve,
     ownerAuthored,
-    blockingFindings: countBlockingFindings(inline, demoted),
-    openBlockingThreads: countOpenBlockingThreads(
-      context?.threads ?? [],
-      allowed,
-      resolutionChecks.filter((check) => check.accept).map((check) => check.rootId),
-    ),
+    blockingFindings,
+    openBlockingThreads,
     changedLines,
     largeLabel: pr.labels.includes(LARGE_LABEL),
     unread: unread.length,
   });
+  const renovatePr = isRenovatePr({ author: pr.author, headRef: pr.headRef, botName });
+  const updateRisks = renovatePr ? parseUpdateRisks(output.update_risks) : null;
+  const autoMerge: AutoMergeOutcome | null =
+    renovatePr && config.approve
+      ? {
+          ...decideAutoMerge({
+            approve: config.approve,
+            renovatePr,
+            blockingFindings,
+            openBlockingThreads,
+            openOtherThreads: countOpenOtherThreads(context?.threads ?? []),
+            changedLines,
+            unread: unread.length,
+            majorLabel: pr.labels.includes(MAJOR_LABEL),
+            updateRisks: updateRisks?.length ?? null,
+            onlyRenovateCommits: onlyRenovateCommits(
+              ghPaginate<PullRequestCommit>(`repos/${repo}/pulls/${prNumber}/commits`),
+              pr.author,
+            ),
+          }),
+          risks: updateRisks ?? [],
+        }
+      : null;
   const metaFor = (inlinePosted: boolean): ReviewMeta => ({
     sha: headSha,
     base: context?.baseSha ?? '',
@@ -524,6 +611,7 @@ function main(): void {
     run: process.env.RUN_URL ?? '',
     unthreadedFindings: countUnthreadedFindings(inline, demoted, inlinePosted),
     unread: unread.map((entry) => entry.path),
+    updateRisks: updateRisks?.length ?? null,
   });
   const reductions = JSON.parse(process.env.PROMPT_REDUCTIONS || '[]') as string[];
   const body = buildReviewBody({
@@ -532,6 +620,7 @@ function main(): void {
     demoted,
     reductions,
     holds,
+    autoMerge,
     unread,
     language: config.language,
     meta: metaFor(true),
@@ -570,6 +659,7 @@ function main(): void {
         demoted: [...salvaged, ...demoted],
         reductions,
         holds,
+        autoMerge,
         unread,
         language: config.language,
         meta: metaFor(false),
@@ -587,6 +677,8 @@ function main(): void {
   const resolvedCount = resolveThreadsByRootIds(repo, prNumber, botName, allowed);
   const checked = applyResolutionChecks(repo, prNumber, resolutionChecks, config.language);
 
+  if (autoMerge?.merge) setOutputs({ merge: 'true', head_sha: headSha });
+
   const counts = { critical: 0, warning: 0, suggestion: 0 };
   for (const comment of inline) counts[comment.severity] += 1;
   addStepSummary(
@@ -597,6 +689,9 @@ function main(): void {
   );
   if (holds.length > 0) {
     addStepSummary(`承認を見送った理由: ${holds.map((hold) => hold.kind).join(', ')}\n`);
+  }
+  if (autoMerge && !autoMerge.merge) {
+    addStepSummary(`自動マージを見送った理由: ${autoMerge.holds.map((hold) => hold.kind).join(', ')}\n`);
   }
   if (skipped.length > 0) {
     addStepSummary(

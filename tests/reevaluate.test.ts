@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { reevaluateApproval, type ReevaluationFacts } from '../scripts/reevaluate.ts';
+import {
+  type AutoMergeReevaluationFacts,
+  reevaluateApproval,
+  reevaluateAutoMerge,
+  type ReevaluationFacts,
+} from '../scripts/reevaluate.ts';
 import type { ThreadSummary } from '../scripts/lib/types.ts';
 
 const thread = (overrides: Partial<ThreadSummary> = {}): ThreadSummary => ({
@@ -23,7 +28,7 @@ const thread = (overrides: Partial<ThreadSummary> = {}): ThreadSummary => ({
 const facts = (overrides: Partial<ReevaluationFacts> = {}): ReevaluationFacts => ({
   approve: true,
   ownerAuthored: true,
-  lastReview: { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'COMMENTED', unthreadedFindings: 0, unread: [] },
+  lastReview: { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'COMMENTED', unthreadedFindings: 0, unread: [], updateRisks: null },
   fingerprint: 'f00d',
   threads: [thread()],
   changedLines: 120,
@@ -47,7 +52,7 @@ test('reevaluateApproval: 未解決のスレッドや判定待ちのスレッド
 });
 
 test('reevaluateApproval: 前回のレビューで本文にだけ出した 🔴/🟡 や読み残しがあれば承認しない', () => {
-  const lastReview = { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'COMMENTED' };
+  const lastReview = { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'COMMENTED', updateRisks: null };
   assert.deepEqual(
     reevaluateApproval(facts({ lastReview: { ...lastReview, unthreadedFindings: 1, unread: ['src/b.ts'] } })),
     { approve: false, reason: 'held: findings, unread' },
@@ -71,14 +76,14 @@ test('reevaluateApproval: 前回のレビューがない、条件を記録して
   assert.equal(
     reevaluateApproval(
       facts({
-        lastReview: { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'COMMENTED', unthreadedFindings: null, unread: [] },
+        lastReview: { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'COMMENTED', unthreadedFindings: null, unread: [], updateRisks: null },
       }),
     ).approve,
     false,
   );
   assert.deepEqual(
     reevaluateApproval(
-      facts({ lastReview: { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'APPROVED', unthreadedFindings: 0, unread: [] } }),
+      facts({ lastReview: { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'APPROVED', unthreadedFindings: 0, unread: [], updateRisks: null } }),
     ),
     { approve: false, reason: 'already approved' },
   );
@@ -87,4 +92,44 @@ test('reevaluateApproval: 前回のレビューがない、条件を記録して
 test('reevaluateApproval: 持ち主以外の PR と approve=false では承認しない', () => {
   assert.equal(reevaluateApproval(facts({ ownerAuthored: false })).approve, false);
   assert.equal(reevaluateApproval(facts({ approve: false })).approve, false);
+});
+
+const renovateFacts = (overrides: Partial<AutoMergeReevaluationFacts> = {}): AutoMergeReevaluationFacts => ({
+  approve: true,
+  lastReview: {
+    sha: 'aaaaaaa',
+    base: 'ccccccc',
+    diff: 'f00d',
+    state: 'COMMENTED',
+    unthreadedFindings: 0,
+    unread: [],
+    updateRisks: 0,
+  },
+  fingerprint: 'f00d',
+  threads: [thread()],
+  changedLines: 12,
+  majorLabel: false,
+  onlyRenovateCommits: true,
+  ...overrides,
+});
+
+test('reevaluateAutoMerge: Renovate が rebase しただけの PR は、前回のレビューの結果でマージしてよい', () => {
+  assert.deepEqual(reevaluateAutoMerge(renovateFacts()), { merge: true });
+});
+
+test('reevaluateAutoMerge: 前回のレビューが更新のリスクを挙げたか、記録していなければマージしない', () => {
+  const lastReview = renovateFacts().lastReview!;
+  assert.deepEqual(reevaluateAutoMerge(renovateFacts({ lastReview: { ...lastReview, updateRisks: 1 } })), {
+    merge: false,
+    reason: 'held: risks',
+  });
+  assert.deepEqual(reevaluateAutoMerge(renovateFacts({ lastReview: { ...lastReview, updateRisks: null } })), {
+    merge: false,
+    reason: 'held: unassessed',
+  });
+});
+
+test('reevaluateAutoMerge: 前回のレビューがないか、差分が変わっていればマージしない', () => {
+  assert.equal(reevaluateAutoMerge(renovateFacts({ lastReview: null })).merge, false);
+  assert.equal(reevaluateAutoMerge(renovateFacts({ fingerprint: 'beef' })).merge, false);
 });

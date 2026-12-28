@@ -77,9 +77,9 @@ Client ID / Private key は `actions/create-github-app-token` にだけ渡り、
 | k8owl のインラインコメントへの返信 | スレッドで会話応答。修正を確認できたとき、または直さない理由が妥当なときはスレッドを resolve |
 
 - `/k8owl` とスレッド返信は `author_association` が `OWNER` / `MEMBER` / `COLLABORATOR` のユーザーのみ受け付ける（public repo で第三者が bot を起動できないようにするため)
-- Bot が sender のイベントは `allow_bots` に載った bot だけを通す。既定は `renovate` で、Renovate の PR はコメントだけのレビューを受ける（承認は持ち主が出す）。止めたいリポジトリは `allow_bots: ''` を書く
+- Bot が sender のイベントは `allow_bots` に載った bot だけを通す。既定は `renovate` で、Renovate の PR は[条件を満たせば自動でマージ](#renovate-の-pr-の自動マージ)される。止めたいリポジトリは `allow_bots: ''` を書く
 - 自 bot が送ったコメントやスレッド返信は常に除外する。PR を開いた・push したイベントは、自 bot を `allow_bots` に載せたときだけ通す。k8owl は PR を開かないので、これは同じ App で Renovate を動かすリポジトリのため（例: `allow_bots: renovate,k8o-bot`）
-- Renovate の PR では、description のリリースノートから破壊的な変更と、更新した GitHub Actions 自体の変化（権限・ランタイム・入出力・既定の挙動）を summary にまとめる（[`renovate.md`](instructions/renovate.md)。PR の作成者が `renovate` のときだけ読み込む）。リリースノートのない digest 更新（`uses:` の commit SHA だけが変わる更新）では、更新前後の commit の間のコミットメッセージを k8owl が compare API で集めてプロンプトに渡し、それを材料にする
+- Renovate の PR では、description のリリースノートから破壊的な変更と、更新した GitHub Actions 自体の変化（権限・ランタイム・入出力・既定の挙動）を summary にまとめる（[`renovate.md`](instructions/renovate.md)。Renovate の PR でだけ読み込む。k8owl と同じ App で動く Renovate の PR は、ブランチ名が `renovate/` で始まることで見分ける）。リリースノートのない digest 更新（`uses:` の commit SHA だけが変わる更新）では、更新前後の commit の間のコミットメッセージを k8owl が compare API で集めてプロンプトに渡し、それを材料にする
 - fork からの PR はスキップ（secrets が渡らないため)
 
 ## 観点
@@ -115,7 +115,7 @@ React、テスト、セキュリティの知識は、k8o が普段の実装で�
 - 各指摘には confidence (0-100) が自己採点され、**80 未満は投稿されない**。confidence は検証の到達度（反証を試みたか）に紐づけて採点される
 - PR にリンクされた issue（closing references）とコミットメッセージがプロンプトに注入され、「issue の要件を満たしているか」「宣言されていない変更が紛れていないか」の判断材料になる
 - `APPROVE` するかはモデルに判断させず、k8owl のスクリプトが次の条件で決める。すべて満たせば `APPROVE`（🔵 の指摘は APPROVE と同時に inline 投稿される）、1 つでも欠ければ `COMMENT` にして、スレッド・行数・読み残しが理由のときはそれを本文に書く
-  1. PR の作成者がリポジトリの持ち主（`owner/repo` の `owner`）である。Renovate・リリース bot・他の人の PR は、条件に関係なく `COMMENT` だけ付ける（承認は持ち主が出す）
+  1. PR の作成者がリポジトリの持ち主（`owner/repo` の `owner`）である。Renovate・リリース bot・他の人の PR は、条件に関係なく `COMMENT` だけ付ける（Renovate の PR は、承認の代わりに[自動マージ](#renovate-の-pr-の自動マージ)の条件で判断する）
   2. 今回のレビューの 🔴 / 🟡 が 0 件。行に付けられなかった指摘や `min_severity` 未満で畳んだ指摘も数え、検証セッションに反証された指摘は数えない
   3. 前回までに k8owl が付けた 🔴 / 🟡 のスレッドがすべて resolve されている。k8owl 以外（作者など）が resolve したスレッドは、次のレビューで Claude が「指摘が直っているか」「直さない理由が妥当か」を判定し、認めたものだけを数える。認めたスレッドには根拠を返信し（以後は判定し直さない。返信の後に誰かが書き込んだら判定し直す）、認めなかったスレッドは未解決に戻して理由を返信する
   4. lockfile と生成物（`ignore` の glob に一致するファイル）を除いた変更行数（追加 + 削除）が 800 行以下。分けられない PR は `k8owl:large` label を付けると行数を問わない
@@ -145,6 +145,31 @@ React、テスト、セキュリティの知識は、k8o が普段の実装で�
   3. 変更ファイルの一覧を先頭 100 件に絞る
   4. 既存の会話を省く
 - それでも収まらない PR はレビューせず、その旨のコメントを 1 件だけ残して run を成功で終える（push のたびに同じコメントを更新する）
+
+## Renovate の PR の自動マージ
+
+Renovate の PR は、次の条件をすべて満たすと、ほかのチェックがすべて通るのを待って k8owl がマージする。1 つでも欠ければマージせず、理由をレビュー本文に書いて持ち主に任せる。`approve: false` のリポジトリでは自動でマージしない。
+
+1. 今回のレビューの 🔴 / 🟡 が 0 件で、未解決のスレッドがない（k8owl 以外が始めたスレッドも数える）
+2. メジャーバージョンの更新を含まない。Renovate の側で `renovate:major` label を付けて知らせる（下の設定）
+3. レビューが、破壊的な変更も大きめの変更も見つけていない。`0.x` の minor は、リリースノートなどで確かめられなければ破壊的とみなす
+4. lockfile と生成物を除いた変更行数が 100 行以下。`k8owl:large` label を付けても上限は変わらない
+5. 読み残したファイルがない
+6. すべてのコミットが Renovate のもの（作者が PR の作成者で、GitHub の署名がある）。人や別の bot が手を加えた PR は自動でマージしない
+
+チェックが 1 つでも失敗したとき、20 分待っても終わらないとき、`CHANGES_REQUESTED` のレビューがあるとき、待つ間に push や `k8owl:skip` label が付いたときもマージしない。失敗したチェックをやり直した後は、`/k8owl` とコメントするともう一度判断する。
+
+マージは、モデルも PR のコードも動かない別の job（`k8owl-merge`）が行う。使うには次の設定が要る。
+
+- App の Repository permissions に `Contents: Read & write`、`Workflows: Read & write`、`Checks: Read`、`Commit statuses: Read` を足す
+- 承認を必須にしている ruleset を 2 つに分け、「Require a pull request before merging」だけを持つほうに、App を bypass（For pull requests only）として足す。必須のステータスチェックや署名は、App を bypass に入れないほうに残す。同じ ruleset のまま App を足すと、App は必須のチェックも飛ばせるようになる
+- Renovate の設定に次を足す
+
+  ```json
+  {
+    "packageRules": [{ "matchUpdateTypes": ["major"], "addLabels": ["renovate:major"] }]
+  }
+  ```
 
 ## 対象リポジトリ側の設定ファイル
 
@@ -176,7 +201,7 @@ caller workflow を触らずにリポジトリ側で調整したい場合、以�
 | `skip_label` | `k8owl:skip` | この label が付いていると k8owl をスキップ |
 | `model` | `sonnet` | レビューに使うモデル。PR に `k8owl:deep` label が付くと `opus` に切り替わり、指摘の反証セッションも追加実行される |
 | `language` | `auto` | 出力言語 (`auto` / `ja` / `en`) |
-| `approve` | `true` | `false` で常に COMMENT（APPROVE を出さない） |
+| `approve` | `true` | `false` で常に COMMENT（APPROVE も Renovate の PR の自動マージもしない） |
 | `min_severity` | `suggestion` | inline 投稿する最低 severity。未満は本文に折りたたみ |
 | `ignore_paths` | (なし) | レビュー対象外 glob の追加（lockfile 等の既定除外に加算） |
 | `allow_bots` | `renovate` | PR をレビューする bot login の許可リスト（カンマ区切り）。空にすると bot の PR をすべてスキップ |

@@ -4,10 +4,13 @@ import test from 'node:test';
 import {
   countChangedLines,
   countOpenBlockingThreads,
+  countOpenOtherThreads,
   decideApproval,
+  decideAutoMerge,
   isOwnerAuthored,
   needsResolutionCheck,
   type ApprovalFacts,
+  type AutoMergeFacts,
 } from '../scripts/lib/approval.ts';
 import type { ThreadSummary } from '../scripts/lib/types.ts';
 
@@ -137,4 +140,56 @@ test('needsResolutionCheck: k8owl 以外が resolve した未判定の 🔴/🟡
   assert.ok(!needsResolutionCheck(thread({ ...pending, byK8owl: false })));
   assert.ok(!needsResolutionCheck(thread({ isResolved: true, resolvedByOther: false })));
   assert.ok(!needsResolutionCheck(thread()));
+});
+
+const renovateFacts = (overrides: Partial<AutoMergeFacts> = {}): AutoMergeFacts => ({
+  approve: true,
+  renovatePr: true,
+  blockingFindings: 0,
+  openBlockingThreads: 0,
+  openOtherThreads: 0,
+  changedLines: 12,
+  unread: 0,
+  majorLabel: false,
+  updateRisks: 0,
+  onlyRenovateCommits: true,
+  ...overrides,
+});
+
+test('decideAutoMerge: Renovate の PR で条件をすべて満たせばマージする', () => {
+  assert.deepEqual(decideAutoMerge(renovateFacts()), { merge: true, holds: [] });
+});
+
+test('decideAutoMerge: 満たさない条件を 1 つずつ理由に挙げて見送る', () => {
+  const cases: [Partial<AutoMergeFacts>, unknown][] = [
+    [{ blockingFindings: 1 }, { kind: 'findings', count: 1 }],
+    [{ openBlockingThreads: 1, openOtherThreads: 2 }, { kind: 'threads', count: 3 }],
+    [{ changedLines: 101 }, { kind: 'size', lines: 101 }],
+    [{ unread: 1 }, { kind: 'unread', count: 1 }],
+    [{ majorLabel: true }, { kind: 'major' }],
+    [{ updateRisks: 2 }, { kind: 'risks', count: 2 }],
+    [{ updateRisks: null }, { kind: 'unassessed' }],
+    [{ onlyRenovateCommits: false }, { kind: 'edited' }],
+  ];
+  for (const [overrides, hold] of cases) {
+    assert.deepEqual(decideAutoMerge(renovateFacts(overrides)), { merge: false, holds: [hold] });
+  }
+});
+
+test('decideAutoMerge: 変更行数は 100 行までマージする', () => {
+  assert.equal(decideAutoMerge(renovateFacts({ changedLines: 100 })).merge, true);
+});
+
+test('decideAutoMerge: Renovate 以外の PR と approve=false ではマージせず、理由を挙げない', () => {
+  assert.deepEqual(decideAutoMerge(renovateFacts({ renovatePr: false })), { merge: false, holds: [] });
+  assert.deepEqual(decideAutoMerge(renovateFacts({ approve: false })), { merge: false, holds: [] });
+});
+
+test('countOpenOtherThreads: k8owl 以外が始めた未解決のスレッドを数える', () => {
+  const threads = [
+    thread({ rootId: 1, byK8owl: false, severity: null }),
+    thread({ rootId: 2, byK8owl: false, severity: null, isResolved: true }),
+    thread({ rootId: 3 }),
+  ];
+  assert.equal(countOpenOtherThreads(threads), 1);
 });
