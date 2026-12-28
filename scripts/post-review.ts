@@ -6,7 +6,7 @@
 // APPROVE/COMMENT decision, the single POST (with a 422 fallback), dismissing
 // stale APPROVEs *after* the new review exists, and thread resolution.
 //
-// Required env: REPO, PR_NUMBER, HEAD_SHA, BOT_NAME, CONFIG, STRUCTURED_OUTPUT
+// Required env: REPO, PR_NUMBER, HEAD_SHA, BOT_NAME, CONFIG, STRUCTURED_OUTPUT, K8OWL_REPO
 // Optional env: RUN_URL, K8OWL_REF, CONTEXT_FILE, CONTINUATION_OUTPUT, VERIFY_OUTPUT,
 // EXECUTION_LOG_DIR, PROMPT_REDUCTIONS
 
@@ -57,6 +57,7 @@ import {
 import {
   isRenovatePr,
   MAJOR_LABEL,
+  onlyMovesOwnPin,
   onlyRenovateCommits,
   parseUpdateRisks,
   type PullRequestCommit,
@@ -579,7 +580,13 @@ function main(): void {
     unread: unread.length,
   });
   const renovatePr = isRenovatePr({ author: pr.author, headRef: pr.headRef, botName });
-  const updateRisks = renovatePr ? parseUpdateRisks(output.update_risks) : null;
+  const ownPin = onlyMovesOwnPin(
+    files.map((file) => file.patch),
+    repo,
+    requireEnv('K8OWL_REPO'),
+  );
+  const assessedRisks = ownPin ? [] : parseUpdateRisks(output.update_risks);
+  const updateRisks = renovatePr ? assessedRisks : null;
   const autoMerge: AutoMergeOutcome | null =
     renovatePr && config.approve
       ? {

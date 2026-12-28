@@ -432,6 +432,7 @@ jobs:
           VERIFY_OUTPUT: ${{ steps.claude-verify.outputs.structured_output }}
           EXECUTION_LOG_DIR: ${{ runner.temp }}/k8owl-logs
           PROMPT_REDUCTIONS: ${{ steps.review-prompt.outputs.reductions }}
+          K8OWL_REPO: ${{ job.workflow_repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           K8OWL_REF: ${{ job.workflow_sha }}
         run: |
