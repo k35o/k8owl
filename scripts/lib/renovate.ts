@@ -37,6 +37,36 @@ export function onlyRenovateCommits(commits: PullRequestCommit[], prAuthor: stri
   );
 }
 
+const WORKFLOW_PIN = /^\s*uses:\s*([^\s/@]+\/[^\s/@]+)\/\.github\/workflows\/[^\s/@]+@([0-9a-f]{40})(?:\s+#.*)?$/;
+
+/**
+ * Whether the PR does nothing but move the pin of k8owl's own workflow, in a
+ * repository of k8owl's owner. That commit already passed k8owl's own rules for
+ * reaching main.
+ *
+ * @param patches each changed file's patch, undefined when GitHub left it out
+ */
+export function onlyMovesOwnPin(patches: (string | undefined)[], repo: string, k8owlRepo: string): boolean {
+  if (patches.length === 0 || !sameLogin(repo.split('/')[0], k8owlRepo.split('/')[0])) return false;
+  return patches.every((patch) => {
+    const lines = (patch ?? '').split('\n');
+    const withoutSha = (sign: '-' | '+'): (string | null)[] =>
+      lines
+        .filter((line) => line.startsWith(sign))
+        .map((line) => {
+          const pin = WORKFLOW_PIN.exec(line.slice(1));
+          return pin?.[1] === k8owlRepo && pin[2] ? line.slice(1).replace(pin[2], '') : null;
+        });
+    const removed = withoutSha('-');
+    const added = withoutSha('+');
+    return (
+      removed.length > 0 &&
+      removed.length === added.length &&
+      removed.every((line, index) => line !== null && line === added[index])
+    );
+  });
+}
+
 /** null when the review did not answer, which must not pass for "no risks". */
 export function parseUpdateRisks(raw: unknown): UpdateRisk[] | null {
   if (!Array.isArray(raw)) return null;
