@@ -83,6 +83,11 @@ jobs:
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Set only for a Renovate PR that meets every auto-merge condition.
+    outputs:
+      merge: ${{ steps.post-review.outputs.merge || steps.reevaluate.outputs.merge || steps.post-reply.outputs.merge }}
+      head_sha: ${{ steps.post-review.outputs.head_sha || steps.reevaluate.outputs.head_sha || steps.post-reply.outputs.head_sha }}
+      pr_number: ${{ steps.gate.outputs.pr_number }}
     # Only checkout needs the workflow token; every GitHub write (review,
     # reply, dismiss, resolve) goes through the App installation token. Keeping
     # this at contents:read means callers with restricted default permissions
@@ -254,7 +259,8 @@ jobs:
       # the base branch), so the approval conditions are checked against that
       # review instead of running the model again — an APPROVE dismissed by the
       # push comes back this way.
-      - if: steps.gate.outputs.mode == 'review' && steps.context.outputs.unchanged == 'true'
+      - id: reevaluate
+        if: steps.gate.outputs.mode == 'review' && steps.context.outputs.unchanged == 'true'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -279,6 +285,8 @@ jobs:
           PR_TITLE: ${{ steps.gate.outputs.pr_title }}
           PR_BODY: ${{ steps.gate.outputs.pr_body }}
           PR_AUTHOR: ${{ steps.gate.outputs.pr_author }}
+          PR_HEAD_REF: ${{ steps.gate.outputs.pr_head_ref }}
+          BOT_NAME: ${{ steps.bot.outputs.name }}
           HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
           CONTEXT_FILE: ${{ steps.context.outputs.context_file }}
           ON_DEMAND: ${{ steps.gate.outputs.on_demand }}
@@ -342,6 +350,8 @@ jobs:
           PR_TITLE: ${{ steps.gate.outputs.pr_title }}
           PR_BODY: ${{ steps.gate.outputs.pr_body }}
           PR_AUTHOR: ${{ steps.gate.outputs.pr_author }}
+          PR_HEAD_REF: ${{ steps.gate.outputs.pr_head_ref }}
+          BOT_NAME: ${{ steps.bot.outputs.name }}
           HEAD_SHA: ${{ steps.gate.outputs.head_sha }}
           CONTEXT_FILE: ${{ steps.context.outputs.context_file }}
           ON_DEMAND: ${{ steps.gate.outputs.on_demand }}
@@ -407,7 +417,8 @@ jobs:
           prompt: ${{ steps.verify-prompt.outputs.prompt }}
           claude_args: ${{ steps.claude-args.outputs.verify_args }}
 
-      - if: steps.gate.outputs.mode == 'review' && steps.review-prompt.outputs.skip == 'false'
+      - id: post-review
+        if: steps.gate.outputs.mode == 'review' && steps.review-prompt.outputs.skip == 'false'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -458,7 +469,8 @@ jobs:
           prompt: ${{ steps.convo-prompt.outputs.prompt }}
           claude_args: ${{ steps.claude-args.outputs.claude_args }}
 
-      - if: steps.gate.outputs.mode == 'convo' && steps.convo-prompt.outputs.skip == 'false'
+      - id: post-reply
+        if: steps.gate.outputs.mode == 'convo' && steps.convo-prompt.outputs.skip == 'false'
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           REPO: ${{ github.repository }}
@@ -500,3 +512,45 @@ jobs:
           set -euo pipefail
           jq -n --arg body "⚠️ k8owl の実行が失敗しました: ${RUN_URL}" '{body: $body}' \
             | gh api --method POST "repos/${REPO}/issues/${PR_NUMBER}/comments" --input - || true
+
+  # Kept apart from the job above so that the token that can write to the
+  # repository never shares a runner with the model or the PR's code.
+  k8owl-merge:
+    needs: k8owl
+    if: needs.k8owl.outputs.merge == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    concurrency:
+      group: k8owl-merge-${{ needs.k8owl.outputs.pr_number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+
+      # GitHub asks for workflows: write to merge a PR that touches a workflow,
+      # which every action update does.
+      - id: app-token
+        uses: actions/create-github-app-token@v3.4.0
+        with:
+          client-id: ${{ secrets.K35O_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.K35O_BOT_PRIVATE_KEY }}
+          permission-checks: read
+          permission-contents: write
+          permission-pull-requests: write
+          permission-statuses: read
+          permission-workflows: write
+
+      - env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.k8owl.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.k8owl.outputs.head_sha }}
+          SKIP_LABEL: ${{ inputs.skip_label }}
+        run: |
+          set -euo pipefail
+          node scripts/merge-renovate.ts

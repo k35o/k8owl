@@ -16,7 +16,7 @@
 //
 // Optional env:
 // - GITHUB_WORKSPACE: target repo checkout (`./` instructions)
-// - PR_TITLE, PR_BODY, PR_AUTHOR, HEAD_SHA
+// - PR_TITLE, PR_BODY, PR_AUTHOR, PR_HEAD_REF, HEAD_SHA
 // - CONTEXT_FILE: path to collect-context.ts output
 // - REPO_CONTEXT_FILE / LEARNINGS_FILE / CONVENTIONS_FILE: default-branch
 //   k8owl.md / learnings / CLAUDE.md fetched by gate.ts (deliberately NOT the
@@ -33,7 +33,6 @@ import { fileURLToPath } from 'node:url';
 
 import { notice, setOutputs, warning } from './lib/actions.ts';
 import { needsResolutionCheck } from './lib/approval.ts';
-import { normalizeLogin } from './lib/bot.ts';
 import { repairLiteralEscapes } from './lib/escapes.ts';
 import { resolveInstructions, skillsDir } from './lib/instructions.ts';
 import {
@@ -54,6 +53,7 @@ import {
   type FileToReview,
 } from './lib/read-log.ts';
 import { requireEnv } from './lib/env.ts';
+import { isRenovatePr } from './lib/renovate.ts';
 import type {
   ChangedFileEntry,
   DigestUpdate,
@@ -69,7 +69,6 @@ import type {
 // JSON-escaped prompt and leaves room for claude_args beside it.
 const PROMPT_BYTE_BUDGET = 110000;
 const FILE_LIST_HEAD = 100;
-const RENOVATE_LOGIN = 'renovate';
 
 const promptBytes = (prompt: string): number => Buffer.byteLength(JSON.stringify(prompt));
 
@@ -445,7 +444,7 @@ export interface BuildReviewPromptParams {
   prNumber: string;
   prTitle: string;
   prBody: string;
-  prAuthor?: string;
+  renovatePr?: boolean;
   headSha: string;
   context: ReviewContext | null;
   onDemand: boolean;
@@ -467,7 +466,7 @@ export function buildReviewPrompt({
   prNumber,
   prTitle,
   prBody,
-  prAuthor = '',
+  renovatePr = false,
   headSha,
   context,
   onDemand,
@@ -503,7 +502,7 @@ export function buildReviewPrompt({
   for (const skill of skills) {
     sections.push(skillSection(actionPath, skill));
   }
-  if (normalizeLogin(prAuthor) === RENOVATE_LOGIN) {
+  if (renovatePr) {
     sections.push(`${fs.readFileSync(path.join(instructionsDir, 'renovate.md'), 'utf8').trimEnd()}\n`);
     if (context?.digestUpdates?.length) sections.push(digestSection(context.digestUpdates, commits));
   }
@@ -714,7 +713,11 @@ function main(): void {
     prNumber: requireEnv('PR_NUMBER'),
     prTitle: process.env.PR_TITLE ?? '',
     prBody: process.env.PR_BODY ?? '',
-    prAuthor: process.env.PR_AUTHOR ?? '',
+    renovatePr: isRenovatePr({
+      author: process.env.PR_AUTHOR,
+      headRef: process.env.PR_HEAD_REF ?? '',
+      botName: requireEnv('BOT_NAME'),
+    }),
     headSha: process.env.HEAD_SHA ?? '',
     context:
       contextFile && fs.existsSync(contextFile)

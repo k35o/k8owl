@@ -151,6 +151,45 @@ test('buildReviewBody: 承認を見送った理由のうち、スレッド・行
   assert.ok(!body.includes('🔴 / 🟡 が 1 件'));
 });
 
+test('buildReviewBody: 条件を満たした Renovate の PR には、自動でマージすることを書く', () => {
+  const body = buildReviewBody({
+    summary: '問題は見つかりませんでした。',
+    inline: [],
+    demoted: [],
+    autoMerge: { merge: true, holds: [], risks: [] },
+    language: 'ja',
+    meta: {},
+  });
+  assert.ok(body.includes('> すべてのチェックが通ったら、k8owl が自動でマージします。'));
+});
+
+test('buildReviewBody: 自動でマージしない理由に、見つかった更新のリスクを 1 件ずつ書く', () => {
+  const body = buildReviewBody({
+    summary: '影響を受ける箇所はありません。',
+    inline: [],
+    demoted: [],
+    autoMerge: {
+      merge: false,
+      holds: [{ kind: 'major' }, { kind: 'risks', count: 2 }, { kind: 'edited' }],
+      risks: [
+        { kind: 'breaking', dependency: 'vercel', reason: 'Node.js 22 の\n対応をやめた' },
+        { kind: 'large', dependency: 'vite', reason: 'バンドラーを置き換えた' },
+      ],
+    },
+    language: 'ja',
+    meta: {},
+  });
+  assert.ok(
+    body.includes(
+      '> 自動でマージしない理由:\n' +
+        '> - メジャーバージョンの更新を含みます。\n' +
+        '> - 破壊的な変更: `vercel` — Node.js 22 の 対応をやめた\n' +
+        '> - 大きめの変更: `vite` — バンドラーを置き換えた\n' +
+        '> - Renovate 以外のコミットがあります。',
+    ),
+  );
+});
+
 test('buildReviewBody: 🔴/🟡 の指摘だけが理由なら、理由の欄を出さない', () => {
   const body = buildReviewBody({
     summary: '直してからマージしてください。',
@@ -406,6 +445,7 @@ test('meta マーカーは extractLastReviewMeta で roundtrip する', () => {
       model: 'sonnet',
       unthreadedFindings: 0,
       unread: ['src/a.ts', 'src/b.ts'],
+      updateRisks: 1,
     },
   });
   const reviews = [{ author: { login: 'k35o-bot' }, state: 'COMMENTED', body }];
@@ -416,6 +456,7 @@ test('meta マーカーは extractLastReviewMeta で roundtrip する', () => {
     state: 'COMMENTED',
     unthreadedFindings: 0,
     unread: ['src/a.ts', 'src/b.ts'],
+    updateRisks: 1,
   });
 });
 

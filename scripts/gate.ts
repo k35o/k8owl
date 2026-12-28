@@ -65,6 +65,7 @@ export interface GateDeps {
 export interface GatePr {
   number: number;
   headSha: string;
+  headRef: string;
   author: string;
   labels: string[];
   title: string;
@@ -116,6 +117,7 @@ export function decide(event: GateEvent, options: GateOptions, deps: GateDeps): 
   const shapePr = (pr: Payload): GatePr => ({
     number: pr.number,
     headSha: pr.head.sha,
+    headRef: pr.head.ref ?? '',
     author: pr.user?.login ?? '',
     labels: labelNames(pr.labels),
     title: pr.title ?? '',
@@ -314,6 +316,7 @@ function main(): void {
     pr_number: String(decision.pr.number),
     head_sha: decision.pr.headSha,
     pr_author: decision.pr.author,
+    pr_head_ref: decision.pr.headRef,
     pr_title: decision.pr.title,
     pr_body: body.length > PR_BODY_LIMIT ? `${body.slice(0, PR_BODY_LIMIT)}…(truncated)` : body,
     on_demand: decision.mode === 'review' && decision.onDemand ? 'true' : 'false',

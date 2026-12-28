@@ -7,6 +7,15 @@ interface Messages {
   heldByThreads: (count: number) => string;
   heldBySize: (lines: number, limit: number, label: string) => string;
   heldByUnread: string;
+  autoMerge: string;
+  autoMergeHeldHeading: string;
+  autoMergeHeldByThreads: (count: number) => string;
+  autoMergeHeldBySize: (lines: number, limit: number) => string;
+  autoMergeHeldByMajor: string;
+  autoMergeHeldByUnassessed: string;
+  autoMergeHeldByEdited: string;
+  breakingUpdate: (dependency: string, reason: string) => string;
+  largeUpdate: (dependency: string, reason: string) => string;
   unreadHeading: (count: number) => string;
   unreadNotOpened: string;
   unreadPartly: (seen: number, total: number) => string;
@@ -38,6 +47,16 @@ export const MESSAGES: Record<Language, Messages> = {
       `変更が ${lines} 行あり、上限の ${limit} 行を超えています（lockfile と生成物は数えません）。` +
       `分けられない PR は \`${label}\` ラベルを付けて \`/k8owl\` とコメントしてください。`,
     heldByUnread: '読み切れなかったファイルがあります（下の一覧）。',
+    autoMerge: 'すべてのチェックが通ったら、k8owl が自動でマージします。',
+    autoMergeHeldHeading: '自動でマージしない理由:',
+    autoMergeHeldByThreads: (count) => `未解決のスレッドが ${count} 件あります。`,
+    autoMergeHeldBySize: (lines, limit) =>
+      `変更が ${lines} 行あり、自動マージの上限の ${limit} 行を超えています（lockfile と生成物は数えません）。`,
+    autoMergeHeldByMajor: 'メジャーバージョンの更新を含みます。',
+    autoMergeHeldByUnassessed: '破壊的な変更や大きめの変更があるかを、レビューで確かめられませんでした。',
+    autoMergeHeldByEdited: 'Renovate 以外のコミットがあります。',
+    breakingUpdate: (dependency, reason) => `破壊的な変更: \`${dependency}\` — ${reason}`,
+    largeUpdate: (dependency, reason) => `大きめの変更: \`${dependency}\` — ${reason}`,
     unreadHeading: (count) => `### 読み切れなかったファイル (${count})`,
     unreadNotOpened: 'diff を開いていない',
     unreadPartly: (seen, total) => `diff を ${total} 行中 ${seen} 行しか読んでいない`,
@@ -73,6 +92,16 @@ export const MESSAGES: Record<Language, Messages> = {
       `${lines} lines changed, over the limit of ${limit} (lockfiles and generated files are not counted). ` +
       `If the PR cannot be split, add the \`${label}\` label and comment \`/k8owl\`.`,
     heldByUnread: 'Some files were not read through (listed below).',
+    autoMerge: 'k8owl merges this PR once every check passes.',
+    autoMergeHeldHeading: 'Not merging automatically because:',
+    autoMergeHeldByThreads: (count) => `${count} thread(s) are still unresolved.`,
+    autoMergeHeldBySize: (lines, limit) =>
+      `${lines} lines changed, over the auto-merge limit of ${limit} (lockfiles and generated files are not counted).`,
+    autoMergeHeldByMajor: 'It includes a major version update.',
+    autoMergeHeldByUnassessed: 'The review could not tell whether there are breaking or large changes.',
+    autoMergeHeldByEdited: 'It has commits that are not from Renovate.',
+    breakingUpdate: (dependency, reason) => `Breaking change: \`${dependency}\` — ${reason}`,
+    largeUpdate: (dependency, reason) => `Large change: \`${dependency}\` — ${reason}`,
     unreadHeading: (count) => `### Files not read through (${count})`,
     unreadNotOpened: 'Diff not opened.',
     unreadPartly: (seen, total) => `Read only ${seen} of ${total} diff lines.`,

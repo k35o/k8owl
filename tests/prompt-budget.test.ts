@@ -273,7 +273,7 @@ test('全件が削除と内容の変わらない rename の PR でも、件数�
 // k35o/html-nest の PR 89 のような、k35o/k8owl の digest 更新だけの Renovate の PR
 const renovateDigest = (messages: string[]): BuildReviewPromptParams =>
   params({
-    prAuthor: 'renovate[bot]',
+    renovatePr: true,
     prTitle: 'chore(deps): update k35o/k8owl digest to c00c40f',
     prBody: 'This PR contains the following updates:\n\n'.padEnd(1500, '-'),
     context: context({

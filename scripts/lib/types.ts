@@ -42,6 +42,13 @@ export interface UnreadEntry {
   reason: string;
 }
 
+/** A dependency update that a person has to look at before it is merged. */
+export interface UpdateRisk {
+  kind: 'breaking' | 'large';
+  dependency: string;
+  reason: string;
+}
+
 export interface ThreadComment {
   author: string;
   isBot: boolean;
@@ -160,4 +167,6 @@ export interface LastReviewMeta {
   unthreadedFindings: number | null;
   /** Files that review could not read through; null when it did not record them. */
   unread: string[] | null;
+  /** Update risks that review found; null when it did not assess them (not a Renovate PR). */
+  updateRisks: number | null;
 }

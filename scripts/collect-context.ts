@@ -184,6 +184,7 @@ export function extractLastReviewMeta(reviews: any[], botName: string): LastRevi
           state: String(review.state ?? ''),
           unthreadedFindings: count(meta.unthreadedFindings),
           unread: paths(meta.unread),
+          updateRisks: count(meta.updateRisks),
         };
       }
     } catch {

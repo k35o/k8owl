@@ -37,6 +37,20 @@ test('mergeContinuation: 続きの summary と unread で置き換え、指摘�
   });
 });
 
+test('mergeContinuation: 更新のリスクは両方のものを足し、片方でも書いていなければ確かめていないものとして落とす', () => {
+  const risk = (dependency: string) => ({ kind: 'breaking', dependency, reason: '既定値が変わる' });
+  const continuation = { summary: 'まとめ', comments: [], unread: [] };
+  assert.deepEqual(
+    mergeContinuation(
+      { ...first, update_risks: [risk('delta')] },
+      { ...continuation, update_risks: [risk('delta'), risk('vite')] },
+    ).update_risks,
+    [risk('delta'), risk('vite')],
+  );
+  assert.equal(mergeContinuation({ ...first, update_risks: [] }, continuation).update_risks, undefined);
+  assert.equal(mergeContinuation(first, { ...continuation, update_risks: [] }).update_risks, undefined);
+});
+
 test('mergeContinuation: 1 回目が指摘した行への続きの指摘は落とす', () => {
   const merged = mergeContinuation(first, {
     summary: 'まとめ',

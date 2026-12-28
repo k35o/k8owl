@@ -4,7 +4,7 @@ export const FINDING_MARKER_PATTERN = /<!-- k8owl:finding (\{.*?\}) -->/gs;
 
 export const META_MARKER_PATTERN = /<!-- k8owl:meta (\{.*?\}) -->/gs;
 
-export type MetaValue = string | number | string[];
+export type MetaValue = string | number | string[] | null;
 
 /** What a review records in its marker: at least every field the next review reads back. */
 export type ReviewMeta = Record<Exclude<keyof LastReviewMeta, 'state'>, MetaValue> & Record<string, MetaValue>;
