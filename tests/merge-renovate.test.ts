@@ -47,12 +47,13 @@ test('summarizeChecks: k8owl 自身のジョブは数えない', () => {
   assert.deepEqual(summarizeChecks([run('k8owl / k8owl', 'success')], []), { kind: 'pending' });
 });
 
-const EXPECTED = { headSha: 'aaaaaaa', skipLabel: 'k8owl:skip' };
+const EXPECTED = { headSha: 'aaaaaaa', skipLabel: 'k8owl:skip', behindBy: 0 };
 const pr = (overrides: Partial<MergeTarget> = {}): MergeTarget => ({
   state: 'open',
   draft: false,
   mergeable: true,
   head: { sha: 'aaaaaaa' },
+  base: { ref: 'main' },
   labels: [{ name: 'renovate' }],
   ...overrides,
 });
@@ -74,4 +75,11 @@ test('stopReason: 待つ間に状況が変わった PR は止める', () => {
     assert.notEqual(stopReason(changed, [], EXPECTED), null, JSON.stringify(changed));
   }
   assert.notEqual(stopReason(pr(), [{ state: 'CHANGES_REQUESTED' }], EXPECTED), null);
+});
+
+test('stopReason: base の最新のコミットを含まない PR は、衝突がなくても止める', () => {
+  assert.equal(
+    stopReason(pr({ mergeable: true }), [], { ...EXPECTED, behindBy: 1 }),
+    'the PR is behind main, so its checks ran without the latest commits',
+  );
 });
