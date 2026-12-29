@@ -157,16 +157,17 @@ Renovate の PR は、次の条件をすべて満たすと、ほかのチェッ�
 5. 読み残したファイルがない
 6. すべてのコミットが Renovate のもの（作者が PR の作成者で、GitHub の署名がある）。人や別の bot が手を加えた PR は自動でマージしない
 
-チェックが 1 つでも失敗したとき、20 分待っても終わらないとき、`CHANGES_REQUESTED` のレビューがあるとき、待つ間に push や `k8owl:skip` label が付いたときもマージしない。失敗したチェックをやり直した後は、`/k8owl` とコメントするともう一度判断する。
+チェックが 1 つでも失敗したとき、20 分待っても終わらないとき、`CHANGES_REQUESTED` のレビューがあるとき、PR が base の最新のコミットを含まないとき、待つ間に push や `k8owl:skip` label が付いたときもマージしない。base から遅れた PR は、Renovate が rebase すると、その push でもう一度判断する。失敗したチェックをやり直した後は、`/k8owl` とコメントするともう一度判断する。
 
 マージは、モデルも PR のコードも動かない別の job（`k8owl-merge`）が行う。使うには次の設定が要る。
 
 - App の Repository permissions に `Contents: Read & write`、`Workflows: Read & write`、`Checks: Read`、`Commit statuses: Read` を足す
 - 承認を必須にしている ruleset を 2 つに分け、「Require a pull request before merging」だけを持つほうに、App を bypass（For pull requests only）として足す。必須のステータスチェックや署名は、App を bypass に入れないほうに残す。同じ ruleset のまま App を足すと、App は必須のチェックも飛ばせるようになる
-- Renovate の設定に次を足す
+- Renovate の設定に次を足す。`rebaseWhen` がないと、base から遅れた PR は衝突するまで作り直されず、開いたまま残る
 
   ```json
   {
+    "rebaseWhen": "behind-base-branch",
     "packageRules": [{ "matchUpdateTypes": ["major"], "addLabels": ["renovate:major"] }]
   }
   ```

@@ -60,6 +60,7 @@ export interface MergeTarget {
   draft?: boolean;
   mergeable?: boolean | null;
   head: { sha: string };
+  base: { ref: string };
   labels?: { name: string }[];
 }
 
@@ -67,12 +68,16 @@ export interface MergeTarget {
 export function stopReason(
   pr: MergeTarget,
   reviews: { state: string }[],
-  expected: { headSha: string; skipLabel: string },
+  expected: { headSha: string; skipLabel: string; behindBy: number },
 ): string | null {
   if (pr.state !== 'open') return 'the PR is closed';
   if (pr.draft) return 'the PR is a draft';
   if (pr.head.sha !== expected.headSha) return 'the PR head moved; its own run reviews the new commit';
   if (pr.mergeable === false) return 'the PR has conflicts';
+  // Git can combine two lockfiles into a broken one without a conflict.
+  if (expected.behindBy > 0) {
+    return `the PR is behind ${pr.base.ref}, so its checks ran without the latest commits`;
+  }
   for (const label of [MAJOR_LABEL, expected.skipLabel]) {
     if ((pr.labels ?? []).some((entry) => entry.name === label)) return `the PR has the ${label} label`;
   }
@@ -108,7 +113,13 @@ async function main(): Promise<void> {
   while (Date.now() < deadline) {
     const pr = ghJson<MergeTarget>(['api', `repos/${repo}/pulls/${prNumber}`]);
     const reviews = ghPaginate<{ state: string }>(`repos/${repo}/pulls/${prNumber}/reviews`);
-    const stop = stopReason(pr, reviews, { headSha, skipLabel });
+    const { behind_by: behindBy } = ghJson<{ behind_by: number }>([
+      'api',
+      `repos/${repo}/compare/${encodeURIComponent(pr.base.ref)}...${headSha}`,
+      '--jq',
+      '{behind_by}',
+    ]);
+    const stop = stopReason(pr, reviews, { headSha, skipLabel, behindBy });
     if (stop) return report(`Not merging: ${stop}.`);
 
     const { statuses } = ghJson<{ statuses: CommitStatus[] }>([
