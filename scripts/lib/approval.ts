@@ -2,8 +2,6 @@ import { sameLogin } from './bot.ts';
 import { matchesAnyGlob } from './glob.ts';
 import type { Severity, ThreadSummary } from './types.ts';
 
-export const LARGE_LABEL = 'k8owl:large';
-export const CHANGED_LINES_LIMIT = 800;
 export const AUTO_MERGE_LINES_LIMIT = 100;
 
 const BLOCKING: ReadonlySet<Severity> = new Set(['critical', 'warning']);
@@ -13,15 +11,12 @@ export interface ApprovalFacts {
   ownerAuthored: boolean;
   blockingFindings: number;
   openBlockingThreads: number;
-  changedLines: number;
-  largeLabel: boolean;
   unread: number;
 }
 
 export type HoldReason =
   | { kind: 'findings'; count: number }
   | { kind: 'threads'; count: number }
-  | { kind: 'size'; lines: number }
   | { kind: 'unread'; count: number };
 
 export interface AutoMergeFacts {
@@ -42,6 +37,7 @@ export interface AutoMergeFacts {
 
 export type AutoMergeHold =
   | HoldReason
+  | { kind: 'size'; lines: number }
   | { kind: 'major' }
   | { kind: 'risks'; count: number }
   | { kind: 'unassessed' }
@@ -55,9 +51,6 @@ export function decideApproval(facts: ApprovalFacts): {
   const holds: HoldReason[] = [];
   if (facts.blockingFindings > 0) holds.push({ kind: 'findings', count: facts.blockingFindings });
   if (facts.openBlockingThreads > 0) holds.push({ kind: 'threads', count: facts.openBlockingThreads });
-  if (facts.changedLines > CHANGED_LINES_LIMIT && !facts.largeLabel) {
-    holds.push({ kind: 'size', lines: facts.changedLines });
-  }
   if (facts.unread > 0) holds.push({ kind: 'unread', count: facts.unread });
   return { event: holds.length === 0 ? 'APPROVE' : 'COMMENT', holds };
 }

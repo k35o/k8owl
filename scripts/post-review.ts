@@ -19,14 +19,12 @@ import { addStepSummary, notice, setOutputs, warning } from './lib/actions.ts';
 import {
   AUTO_MERGE_LINES_LIMIT,
   type AutoMergeHold,
-  CHANGED_LINES_LIMIT,
   countChangedLines,
   countOpenBlockingThreads,
   countOpenOtherThreads,
   decideApproval,
   decideAutoMerge,
   isOwnerAuthored,
-  LARGE_LABEL,
   needsResolutionCheck,
   type HoldReason,
 } from './lib/approval.ts';
@@ -350,8 +348,6 @@ export function buildReviewBody({
     switch (hold.kind) {
       case 'threads':
         return [text.heldByThreads(hold.count)];
-      case 'size':
-        return [text.heldBySize(hold.lines, CHANGED_LINES_LIMIT, LARGE_LABEL)];
       case 'unread':
         return [text.heldByUnread];
       case 'findings':
@@ -575,8 +571,6 @@ function main(): void {
     ownerAuthored,
     blockingFindings,
     openBlockingThreads,
-    changedLines,
-    largeLabel: pr.labels.includes(LARGE_LABEL),
     unread: unread.length,
   });
   const renovatePr = isRenovatePr({ author: pr.author, headRef: pr.headRef, botName });

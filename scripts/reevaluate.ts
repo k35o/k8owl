@@ -22,7 +22,6 @@ import {
   decideApproval,
   decideAutoMerge,
   isOwnerAuthored,
-  LARGE_LABEL,
 } from './lib/approval.ts';
 import { requireEnv } from './lib/env.ts';
 import { ghJson, ghPaginate } from './lib/gh.ts';
@@ -42,8 +41,6 @@ export interface ReevaluationFacts {
   lastReview: LastReviewMeta | null;
   fingerprint: string;
   threads: ThreadSummary[];
-  changedLines: number;
-  largeLabel: boolean;
 }
 
 export type Reevaluation = { approve: true } | { approve: false; reason: string };
@@ -104,8 +101,6 @@ export function reevaluateApproval(facts: ReevaluationFacts): Reevaluation {
     ownerAuthored: facts.ownerAuthored,
     blockingFindings: lastReview.unthreadedFindings,
     openBlockingThreads: countOpenBlockingThreads(facts.threads, []),
-    changedLines: facts.changedLines,
-    largeLabel: facts.largeLabel,
     unread: lastReview.unread.length,
   });
   if (event === 'APPROVE') return { approve: true };
@@ -139,7 +134,6 @@ export function runReevaluation({
   const lastReview = extractLastReviewMeta(fetchReviews(owner, name, Number(prNumber)), botName);
   const fingerprint = diffFingerprint(files);
   const { threads } = summarizeThreads(fetchThreads(owner, name, Number(prNumber)), botName);
-  const changedLines = countChangedLines(files, config.ignore);
   const hasLabel = (name: string): boolean => (pr.labels ?? []).some((label) => label.name === name);
 
   if (isRenovatePr({ author: pr.user?.login, headRef: pr.head.ref, botName })) {
@@ -148,7 +142,7 @@ export function runReevaluation({
       lastReview,
       fingerprint,
       threads,
-      changedLines,
+      changedLines: countChangedLines(files, config.ignore),
       majorLabel: hasLabel(MAJOR_LABEL),
       onlyRenovateCommits: onlyRenovateCommits(
         ghPaginate<PullRequestCommit>(`repos/${repo}/pulls/${prNumber}/commits`),
@@ -166,8 +160,6 @@ export function runReevaluation({
     lastReview,
     fingerprint,
     threads,
-    changedLines,
-    largeLabel: hasLabel(LARGE_LABEL),
   });
   if (!result.approve) {
     notice(`Not approving on re-evaluation: ${result.reason}.`);

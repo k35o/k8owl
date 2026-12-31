@@ -19,8 +19,6 @@ const facts = (overrides: Partial<ApprovalFacts> = {}): ApprovalFacts => ({
   ownerAuthored: true,
   blockingFindings: 0,
   openBlockingThreads: 0,
-  changedLines: 120,
-  largeLabel: false,
   unread: 0,
   ...overrides,
 });
@@ -32,27 +30,17 @@ test('decideApproval: 持ち主の PR で条件をすべて満たせば APPROVE'
 test('decideApproval: 満たさない条件をすべて理由に挙げて COMMENT にする', () => {
   assert.deepEqual(
     decideApproval(
-      facts({ blockingFindings: 2, openBlockingThreads: 1, changedLines: 1200, unread: 3 }),
+      facts({ blockingFindings: 2, openBlockingThreads: 1, unread: 3 }),
     ),
     {
       event: 'COMMENT',
       holds: [
         { kind: 'findings', count: 2 },
         { kind: 'threads', count: 1 },
-        { kind: 'size', lines: 1200 },
         { kind: 'unread', count: 3 },
       ],
     },
   );
-});
-
-test('decideApproval: 変更行数は 800 行まで承認し、801 行から保留する', () => {
-  assert.equal(decideApproval(facts({ changedLines: 800 })).event, 'APPROVE');
-  assert.deepEqual(decideApproval(facts({ changedLines: 801 })).holds, [{ kind: 'size', lines: 801 }]);
-});
-
-test('decideApproval: k8owl:large ラベルがあれば行数を問わない', () => {
-  assert.equal(decideApproval(facts({ changedLines: 5000, largeLabel: true })).event, 'APPROVE');
 });
 
 test('decideApproval: 持ち主以外の PR は条件にかかわらず COMMENT で、理由を挙げない', () => {

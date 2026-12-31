@@ -5,7 +5,6 @@ interface Messages {
   otherNotes: (count: number) => string;
   heldHeading: string;
   heldByThreads: (count: number) => string;
-  heldBySize: (lines: number, limit: number, label: string) => string;
   heldByUnread: string;
   autoMerge: string;
   autoMergeHeldHeading: string;
@@ -43,9 +42,6 @@ export const MESSAGES: Record<Language, Messages> = {
       `前回までのレビューで指摘した 🔴 / 🟡 のスレッドが ${count} 件未解決です。` +
       'スレッドで対応を返信し、k8owl が確認して resolve すると承認を評価し直します。' +
       '自分で resolve したときは、`/k8owl` とコメントすると k8owl がその resolve を確認します。',
-    heldBySize: (lines, limit, label) =>
-      `変更が ${lines} 行あり、上限の ${limit} 行を超えています（lockfile と生成物は数えません）。` +
-      `分けられない PR は \`${label}\` ラベルを付けて \`/k8owl\` とコメントしてください。`,
     heldByUnread: '読み切れなかったファイルがあります（下の一覧）。',
     autoMerge: 'すべてのチェックが通ったら、k8owl が自動でマージします。',
     autoMergeHeldHeading: '自動でマージしない理由:',
@@ -88,9 +84,6 @@ export const MESSAGES: Record<Language, Messages> = {
       `${count} 🔴 / 🟡 thread(s) from earlier reviews are still unresolved. ` +
       'Reply in the thread once it is addressed; when k8owl checks and resolves it, approval is evaluated again. ' +
       'If you resolve a thread yourself, comment `/k8owl` so k8owl can check that resolution.',
-    heldBySize: (lines, limit, label) =>
-      `${lines} lines changed, over the limit of ${limit} (lockfiles and generated files are not counted). ` +
-      `If the PR cannot be split, add the \`${label}\` label and comment \`/k8owl\`.`,
     heldByUnread: 'Some files were not read through (listed below).',
     autoMerge: 'k8owl merges this PR once every check passes.',
     autoMergeHeldHeading: 'Not merging automatically because:',

@@ -31,8 +31,6 @@ const facts = (overrides: Partial<ReevaluationFacts> = {}): ReevaluationFacts =>
   lastReview: { sha: 'aaaaaaa', base: 'ccccccc', diff: 'f00d', state: 'COMMENTED', unthreadedFindings: 0, unread: [], updateRisks: null },
   fingerprint: 'f00d',
   threads: [thread()],
-  changedLines: 120,
-  largeLabel: false,
   ...overrides,
 });
 
@@ -57,11 +55,6 @@ test('reevaluateApproval: 前回のレビューで本文にだけ出した 🔴/
     reevaluateApproval(facts({ lastReview: { ...lastReview, unthreadedFindings: 1, unread: ['src/b.ts'] } })),
     { approve: false, reason: 'held: findings, unread' },
   );
-});
-
-test('reevaluateApproval: 行数の上限を超えていれば、ラベルがない限り承認しない', () => {
-  assert.equal(reevaluateApproval(facts({ changedLines: 801 })).approve, false);
-  assert.equal(reevaluateApproval(facts({ changedLines: 801, largeLabel: true })).approve, true);
 });
 
 test('reevaluateApproval: 前回のレビューから差分が変わっていれば、新しいレビューに任せる', () => {
