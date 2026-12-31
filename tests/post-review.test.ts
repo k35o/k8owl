@@ -127,7 +127,7 @@ test('countBlockingFindings: 検証セッションに反証された 🔴/🟡 �
   );
 });
 
-test('buildReviewBody: 承認を見送った理由のうち、スレッド・行数・読み残しを本文に書く', () => {
+test('buildReviewBody: 承認を見送った理由のうち、スレッドと読み残しを本文に書く', () => {
   const body = buildReviewBody({
     summary: '問題は見つかりませんでした。',
     inline: [],
@@ -135,7 +135,6 @@ test('buildReviewBody: 承認を見送った理由のうち、スレッド・行
     holds: [
       { kind: 'findings', count: 1 },
       { kind: 'threads', count: 2 },
-      { kind: 'size', lines: 1200 },
       { kind: 'unread', count: 1 },
     ],
     unread: [{ path: 'src/a.ts', reason: '出力が途中で切れた' }],
@@ -144,8 +143,6 @@ test('buildReviewBody: 承認を見送った理由のうち、スレッド・行
   });
   assert.ok(body.includes('> 承認していない理由:'));
   assert.ok(body.includes('> - 前回までのレビューで指摘した 🔴 / 🟡 のスレッドが 2 件未解決です。'));
-  assert.ok(body.includes('> - 変更が 1200 行あり、上限の 800 行を超えています'));
-  assert.ok(body.includes('`k8owl:large` ラベル'));
   assert.ok(body.includes('> - 読み切れなかったファイルがあります（下の一覧）。'));
   assert.ok(body.includes('### 読み切れなかったファイル (1)\n\n- `src/a.ts` — 出力が途中で切れた'));
   assert.ok(!body.includes('🔴 / 🟡 が 1 件'));
@@ -376,7 +373,6 @@ test('buildReviewBody: en では定型文も英語で書く', () => {
     reductions: ['left out the existing conversation'],
     holds: [
       { kind: 'threads', count: 1 },
-      { kind: 'size', lines: 900 },
       { kind: 'unread', count: 1 },
     ],
     unread: [{ path: 'src/a.ts', reason: 'output was cut off' }],
